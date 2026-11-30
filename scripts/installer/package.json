@@ -1,0 +1,20 @@
+{
+  "name": "t-one-installer",
+  "version": "0.0.0",
+  "private": true,
+  "description": "天王看板独立部署工具",
+  "type": "module",
+  "bin": {
+    "t-one": "t-one.mjs"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "files": [
+    "t-one.mjs",
+    "dist.tar.gz"
+  ],
+  "dependencies": {
+    "@nocobase/app-installer": "0.1.0-beta.11"
+  }
+}

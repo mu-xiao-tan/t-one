@@ -1,0 +1,57 @@
+# Which dependencies may run install scripts: true compiles a native addon, false skips a script
+# the project does not need. A package left out here stops the install with ERR_PNPM_IGNORED_BUILDS.
+# pnpm 11 reads this from pnpm-workspace.yaml only; see https://pnpm.io/settings/build.
+allowBuilds:
+  better-sqlite3: false
+  esbuild: true
+  oracledb: true
+  tesseract.js: false
+  '@mongodb-js/zstd': false
+  node-liblzma: false
+
+# The application stays at the workspace root; reusable internal packages live below packages/.
+packages: [ 'packages/*' ]
+
+# Use msgpackr without its optional native accelerator or platform binary packages.
+ignoredOptionalDependencies: [ msgpackr-extract ]
+
+# Install dependencies explicitly instead of during dev/build/start.
+# create-app installs them initially; run pnpm install after changing dependencies.
+verifyDepsBeforeRun: false
+
+# Skips re-auditing lockfile entries against the supply-chain policy on every install.
+# The check costs tens of seconds here and re-verifies versions the lockfile already pins;
+# newly resolved packages are still checked. Set to false if outside contributors edit the
+# lockfile. See https://pnpm.io/settings/dependency-resolution#trustlockfile.
+trustLockfile: true
+
+# Reports a dependency whose install script was skipped as a warning instead of failing the
+# install. allowBuilds above decides the packages known today; this keeps a new transitive
+# dependency from stopping the install with a red error before anything is even running.
+# See https://pnpm.io/settings/build#strictdepbuilds.
+strictDepBuilds: false
+
+minimumReleaseAgeExclude:
+  - '@asamuzakjp/dom-selector@10.0.8'
+  - '@eslint-react/ast@5.30.7'
+  - '@eslint-react/core@5.30.7'
+  - '@eslint-react/eslint-plugin@5.30.7'
+  - '@eslint-react/eslint@5.30.7'
+  - '@eslint-react/jsx@5.30.7'
+  - '@eslint-react/shared@5.30.7'
+  - '@eslint-react/var@5.30.7'
+  - caniuse-lite@1.0.30001829
+  - cross-spawn@7.1.0
+  - eslint-plugin-react-dom@5.30.7
+  - eslint-plugin-react-jsx@5.30.7
+  - eslint-plugin-react-naming-convention@5.30.7
+  - eslint-plugin-react-rsc@5.30.7
+  - eslint-plugin-react-web-api@5.30.7
+  - eslint-plugin-react-x@5.30.7
+  - ip-address@10.7.7
+  - react-resizable-panels@4.27.0
+  - systeminformation@5.33.28
+  - tldts-core@7.6.3
+  - tldts@7.6.3
+  - undici-types@8.14.0
+  - undici@8.14.0
