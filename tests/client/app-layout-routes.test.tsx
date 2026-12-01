@@ -1,8 +1,8 @@
 import { usePageBreadcrumb } from '@nocobase/app-client';
 import type { AppClientRegisteredRoute } from '@nocobase/app-client/plugins';
 import { renderWithApp, answerApi } from '@nocobase/app-testing/client';
-import { screen, within } from '@testing-library/react';
-import type { ReactElement } from 'react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import type { PropsWithChildren, ReactElement } from 'react';
 import { Route, Routes } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -40,6 +40,10 @@ beforeEach(() =>
   })),
 );
 afterEach(() => vi.unstubAllGlobals());
+// 这些路由没有台账页，不需要台账计数服务。
+vi.mock('../../client/pages/inventory/totals.js', () => ({
+  InventoryTotalsProvider: ({ children }: PropsWithChildren) => children,
+}));
 vi.mock('../../client/layouts/components/header-actions.js', () => ({
   HeaderActions: () => null,
 }));
@@ -129,6 +133,7 @@ it('shows the trail a page declares, with its record names, in place of the rout
     'page',
   );
   expect(within(trail).queryByText('Detail')).toBeNull();
+  expect(document.title).toBe('Detail · T-One');
 });
 
 it('opens a registered personal settings page over the current business route', async () => {
@@ -140,6 +145,7 @@ it('opens a registered personal settings page over the current business route', 
     surface: 'personalSettings',
     path: '/me/profile',
     packageName: packageMetadata.name,
+    breadcrumb: undefined,
     navigation: { title: 'settings.personal.appearance.title' },
     componentLoader: async () => ({ default: () => <h2>Profile settings</h2> }),
   };
@@ -152,9 +158,12 @@ it('opens a registered personal settings page over the current business route', 
   expect(
     await within(dialog).findByRole('heading', { name: 'Profile settings' }),
   ).toBeVisible();
+  expect(document.title).toBe('Preferences · T-One');
   expect(within(dialog).getByRole('link')).toHaveAttribute(
     'href',
     '/orders/42?personalSettings=profile',
   );
   expect(screen.getByText('Current order')).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(document.title).toBe('Detail · T-One'));
 });

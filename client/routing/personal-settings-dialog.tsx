@@ -16,6 +16,7 @@ import {
   RouteTreeProvider,
 } from './route-context.js';
 import { RouteLeaveBoundary } from './route-leave-boundary.js';
+import { RouteDocumentTitle } from './route-document-title.js';
 import {
   buildPersonalSettingsNavigation,
   selectedNavigationId,
@@ -60,6 +61,7 @@ function DialogBody({ title }: { readonly title: string }) {
   );
   return (
     <RouteTreeProvider routes={routes} access={access}>
+      <RouteDocumentTitle />
       <PageBreadcrumbProvider>
         <div className='max-h-[35dvh] shrink-0 overflow-y-auto border-b p-2 sm:max-h-full sm:w-52 sm:border-r sm:border-b-0'>
           <DialogTitle className='px-2 pt-3 pb-4'>{title}</DialogTitle>
