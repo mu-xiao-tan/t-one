@@ -7,9 +7,12 @@ import { useMemo, type ReactElement } from 'react';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router';
 
 import { AppLayout } from '../layouts/app-layout.js';
-import { RouteTreeProvider } from './route-context.js';
 import { withSettingsShell } from './settings-shell.js';
-import { filterRouteTree, matchRouteTree } from './route-navigation.js';
+import {
+  filterRouteTree,
+  matchRouteTree,
+  useRouteNavigation,
+} from './route-navigation.js';
 import { renderRouteTree } from './route-tree.js';
 import { StandalonePageLayout } from './standalone-page-layout.js';
 import { SessionPreparation } from './session-preparation.js';
@@ -42,12 +45,19 @@ function RequiredPageLayout({
   );
   // Pages without the application layout still know the route tree, so a child page can find its parent (`BackButton`).
   return standalone ? (
-    <RouteTreeProvider routes={routes}>
-      <StandalonePageLayout />
-    </RouteTreeProvider>
+    <RequiredStandalonePageLayout routes={routes} />
   ) : (
     <AppLayout routes={routes} />
   );
+}
+
+function RequiredStandalonePageLayout({
+  routes,
+}: {
+  readonly routes: readonly AppClientRegisteredRoute[];
+}): ReactElement {
+  const { denied, loading } = useRouteNavigation(routes);
+  return <StandalonePageLayout routes={routes} access={{ denied, loading }} />;
 }
 
 export function AppRouter({ clientRoutes }: AppRouterProps): ReactElement {
@@ -97,12 +107,12 @@ export function AppRouter({ clientRoutes }: AppRouterProps): ReactElement {
           </GuestAuthentication>
         }
       >
-        <Route element={<StandalonePageLayout />}>
+        <Route element={<StandalonePageLayout routes={routeGroups.guest} />}>
           {renderRouteTree(routeGroups.guest)}
         </Route>
       </Route>
 
-      <Route element={<StandalonePageLayout />}>
+      <Route element={<StandalonePageLayout routes={routeGroups.optional} />}>
         {renderRouteTree(routeGroups.optional)}
       </Route>
 

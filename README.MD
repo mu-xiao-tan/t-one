@@ -4,6 +4,8 @@
 
 本仓库承接「资源簿 · InfraBook」的源码历史，以 `t-one` 作为应用和部署标识。旧实例不会被自动升级或覆盖；如需迁移，先新装天王看板，再使用[基础数据迁移](#数据备份与基础数据迁移)。
 
+浏览器标签页显示「页面名 · 应用名」，默认应用名随中英文切换；`client.app.title` 中的自定义名称只覆盖后缀。
+
 规划见[产品方向与路线](docs/product-roadmap.md)和[第一阶段：账号与设置](docs/phase-1-accounts-and-settings.md)；标志和主题见[视觉设计](docs/ui/design-system.md#品牌)。
 
 本项目采用 [nocobase-app-starter v0.3.0](https://github.com/mu-xiao-tan/nocobase-app-starter/releases/tag/v0.3.0)（`032f5fd`），上游 NocoBase Default 基线仍为 `2.0.0-beta.6`。现有项目继续使用自己的本机配置、数据库和密钥。

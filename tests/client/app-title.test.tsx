@@ -23,14 +23,14 @@ describe('application title', () => {
     expect(document.title).toBe(previousTitle);
   });
 
-  it('falls back to NocoBase for a blank configured title', async () => {
+  it('preserves the bootstrap title until a page renders when no title is configured', async () => {
     const previousTitle = 'Host title';
     document.title = previousTitle;
     const app = await createTestApp('   ');
 
     await app.start();
 
-    expect(document.title).toBe('NocoBase');
+    expect(document.title).toBe(previousTitle);
 
     await app.shutdown();
     expect(document.title).toBe(previousTitle);

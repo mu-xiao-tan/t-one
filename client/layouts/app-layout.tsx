@@ -13,6 +13,7 @@ import { Breadcrumbs } from '#components/breadcrumbs';
 
 import { PersonalSettingsDialog } from '../routing/personal-settings-dialog.js';
 import { RouteTreeProvider } from '../routing/route-context.js';
+import { RouteDocumentTitle } from '../routing/route-document-title.js';
 import { RouteLeaveBoundary } from '../routing/route-leave-boundary.js';
 
 import {
@@ -20,6 +21,7 @@ import {
   AppLayoutProviders,
   PageBreadcrumbProvider,
   PersonalSettingsBackground,
+  usePersonalSettingsNavigation,
 } from '@nocobase/app-client';
 import { useTranslation } from '@nocobase/i18n/client';
 import { LayoutHeader } from './components/layout-header.js';
@@ -68,6 +70,7 @@ export function AppLayout({
   const hasPersonalSettings = routes.some(
     (route) => route.surface === 'personalSettings',
   );
+  const { isOpen: personalSettingsOpen } = usePersonalSettingsNavigation();
   const Background = hasPersonalSettings
     ? PersonalSettingsBackground
     : Fragment;
@@ -110,6 +113,9 @@ export function AppLayout({
     <AppLayoutProviders>
       <InventoryTotalsProvider enabled={!loading && hasInventory}>
         <RouteTreeProvider routes={routes} access={access}>
+          {!(hasPersonalSettings && personalSettingsOpen) && (
+            <RouteDocumentTitle />
+          )}
           <PageBreadcrumbProvider>
             <AppSidebarProvider>
               <AppSidebar label={navigationLabel} footer={<AppSidebarFooter />}>

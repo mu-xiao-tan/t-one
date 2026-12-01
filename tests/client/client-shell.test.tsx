@@ -294,6 +294,7 @@ describe('application shell', () => {
     expect(
       await screen.findByRole('heading', { name: 'Access denied' }),
     ).toBeVisible();
+    expect(document.title).toBe('Access denied · T-One');
     expect(route.componentLoader).not.toHaveBeenCalled();
     expect(screen.queryByRole('banner')).not.toBeInTheDocument();
   });
@@ -307,12 +308,14 @@ describe('application shell', () => {
     expect(
       await screen.findByRole('heading', { name: 'Print report' }),
     ).toBeVisible();
+    expect(document.title).toBe('Print report · T-One');
     expect(screen.queryByRole('banner')).not.toBeInTheDocument();
     expect(
       screen.queryByRole('complementary', { name: 'Application navigation' }),
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'Back to home' }));
     expect(await screen.findByText('App client is ready')).toBeVisible();
+    expect(document.title).toBe('Home · T-One');
     expect(screen.getByRole('banner')).toBeVisible();
     expect(
       screen.getByRole('complementary', { name: 'Application navigation' }),
@@ -375,6 +378,7 @@ function standaloneReport() {
   return {
     ...report,
     layout: 'none' as const,
+    breadcrumb: { title: 'Print report' },
     authz: { resource: { type: 'page', id: 'report' }, action: 'access' },
     componentLoader: vi.fn(report.componentLoader),
   };

@@ -68,7 +68,7 @@
 # Values under client are public and embedded in the SPA HTML.
 client:
   app:
-    title: T-One # Browser title override; remove to use the app default.
+    title: '' # 填写自定义应用名作为标签页后缀；留空则跟随界面语言。
     # Defaults apply only when no valid browser-local choice is saved.
     # defaultColorScheme: system # light | dark | system
     # defaultTheme: compact # ID from client/theme/theme-presets.ts
