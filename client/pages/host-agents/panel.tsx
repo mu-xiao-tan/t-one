@@ -1,0 +1,95 @@
+import { ApiClientError } from '@nocobase/app-client';
+import { useAuthorizationRevision, useCan } from '@nocobase/app-plugin-authorization/client';
+import { useTranslation } from '@nocobase/i18n/client';
+import { useId, type ReactNode } from 'react';
+import { Link } from 'react-router';
+import { Loading } from '#components/loading';
+import { Button } from '#components/ui/button';
+import { useListData } from '#hooks/use-list-data';
+import { ReadFeedback } from '../inventory/feedback.js';
+import { AgentBinding } from './binding.js';
+import { ConfigurationForm, UpdateForm } from './management.js';
+import { AgentHistoryList } from './history.js';
+import { hostAgentPath, hostAgentResourceId, hostAgentSettingsPath, runningBinding, useAgentRefresh, type AgentConfiguration, type HostAgent, type WithData } from './model.js';
+import { AgentStamp, AgentStateBadge, AgentUpdateBadge } from './status.js';
+
+export function AgentPanel({ serverId, management = false }: { readonly serverId: string; readonly management?: boolean }) {
+  const identity = useAuthorizationRevision();
+  return <AgentPanelContent key={`${identity}:${serverId}`} serverId={serverId} management={management} />;
+}
+
+function AgentPanelContent({ serverId, management }: { readonly serverId: string; readonly management: boolean }) {
+  const { t } = useTranslation();
+  const heading = useId();
+  const settings = useCan({ resource: { type: 'settings', id: hostAgentResourceId }, action: 'read' }, { enabled: !management });
+  const path = hostAgentPath(serverId);
+  const read = useListData<WithData<HostAgent>>(path, { scopes: [path] });
+  const accessDenied = read.error instanceof ApiClientError && [401, 403, 404].includes(read.error.status);
+  useAgentRefresh(!accessDenied, read.reload, 15_000);
+  const agent = accessDenied ? undefined : read.data?.data;
+  return (
+    <section aria-labelledby={agent ? heading : undefined} className={management ? 'space-y-4' : 'space-y-4 border-t pt-4'}>
+      {agent ? <h3 id={heading} className='text-base font-medium'>{t('hostAgents.title')}</h3> : null}
+      {read.error ? <ReadFeedback identity={path} error={read.error} retry={read.reload} /> : !agent ? <Loading className='min-h-16' identity={path} /> : null}
+      {agent ? <div className='space-y-4' inert={Boolean(read.error)}>
+        <AgentSnapshot agent={agent} />
+        {!management && agent.capabilities.bind ? <AgentBinding agent={agent} /> : null}
+        {!management && settings.can && (agent.capabilities.configure || agent.capabilities.update || agent.capabilities.history) ? (
+          <Button type='button' nativeButton={false} variant='outline' render={<Link to={`${hostAgentSettingsPath}?${new URLSearchParams({ server: serverId })}`} />}>
+            {t('hostAgents.openSettings')}
+          </Button>
+        ) : null}
+        {management && runningBinding(agent) && agent.capabilities.configure ? <ConfigurationForm agent={agent} /> : null}
+        {management && runningBinding(agent) && agent.capabilities.update ? <UpdateForm agent={agent} /> : null}
+        {management && agent.capabilities.history ? <AgentHistoryList path={`${path}/history`} scope={`${path}/history`} /> : null}
+      </div> : null}
+    </section>
+  );
+}
+
+function AgentSnapshot({ agent }: { readonly agent: HostAgent }) {
+  const { t } = useTranslation();
+  const { config, update } = agent;
+  const empty = t('inventory.emptyValue');
+  const platform = [agent.os, agent.arch, agent.build].filter(Boolean).join(' / ');
+  return (
+    <>
+      <dl className='grid gap-3 text-sm sm:grid-cols-2'>
+        <AgentDatum label={t('hostAgents.state')}><AgentStateBadge state={agent.state} /></AgentDatum>
+        <AgentDatum label={t('hostAgents.version')}>{agent.version ?? empty}</AgentDatum>
+        <AgentDatum label={t('hostAgents.lastSeen')}><AgentStamp value={agent.lastSeen} /></AgentDatum>
+        {platform ? <AgentDatum label={t('hostAgents.platform')}>{platform}</AgentDatum> : null}
+        {agent.inviteExpiresAt ? <AgentDatum label={t('hostAgents.binding.inviteExpires')}><AgentStamp value={agent.inviteExpiresAt} /></AgentDatum> : null}
+      </dl>
+      {agent.state === 'offline' ? <p className='text-sm text-muted-foreground'>{t('hostAgents.offlineHint')}</p> : null}
+      {runningBinding(agent) ? <ConfigurationSnapshot config={config} /> : null}
+      {update ? (
+        <dl className='grid gap-3 text-sm sm:grid-cols-2'>
+          <AgentDatum label={t('hostAgents.update.lastTarget')}>{update.version}</AgentDatum>
+          <AgentDatum label={t('hostAgents.update.result')}><AgentUpdateBadge status={update.status} /></AgentDatum>
+          <AgentDatum label={t('hostAgents.update.changedAt')}><AgentStamp value={update.updatedAt} /></AgentDatum>
+          {update.waveId ? <AgentDatum label={t('hostAgents.wave.id')}>{update.waveId}</AgentDatum> : null}
+          {!update.enabled && update.status !== 'paused' ? <AgentDatum label={t('hostAgents.update.policy')}>{t('hostAgents.update.status.paused')}</AgentDatum> : null}
+        </dl>
+      ) : null}
+    </>
+  );
+}
+
+function ConfigurationSnapshot({ config }: { readonly config: AgentConfiguration }) {
+  const { t } = useTranslation();
+  const { intervalSeconds, revision, appliedRevision, effectiveIntervalSeconds } = config;
+  return (
+    <dl className='grid gap-3 text-sm sm:grid-cols-2'>
+      <AgentDatum label={t('hostAgents.config.override')}>{intervalSeconds === null ? t('hostAgents.config.local') : t('hostAgents.config.seconds', { count: intervalSeconds })}</AgentDatum>
+      <AgentDatum label={t('hostAgents.config.effective')}>{effectiveIntervalSeconds === null ? t('inventory.emptyValue') : t('hostAgents.config.seconds', { count: effectiveIntervalSeconds })}</AgentDatum>
+      <AgentDatum label={t('hostAgents.config.revision')}>{revision}</AgentDatum>
+      <AgentDatum label={t('hostAgents.config.appliedRevision')}>{appliedRevision ?? t('inventory.emptyValue')}</AgentDatum>
+      {appliedRevision !== revision ? <div className='text-muted-foreground sm:col-span-2'><dt className='sr-only'>{t('hostAgents.config.appliedRevision')}</dt><dd>{t('hostAgents.config.awaiting')}</dd></div> : null}
+    </dl>
+  );
+}
+
+function AgentDatum({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+  return <div className='min-w-0'><dt className='text-muted-foreground'>{label}</dt><dd className='mt-1 wrap-anywhere'>{children}</dd></div>;
+}

@@ -9,6 +9,7 @@ import { useListData } from '#hooks/use-list-data';
 import { inventoryExpiryBounds } from '../../../shared/inventory-expiry.js';
 import { inventory, type InventoryField, type InventoryKind } from '../../../shared/inventory.js';
 import { isProviderLogoThumbnail, providerLogoSource } from '../../../shared/provider-logo-url.js';
+import { AgentPanel } from '../host-agents/panel.js';
 import { inventoryResource, inventoryRoutes, overlayTitle, supportsExpiry } from './catalog.js';
 import { useChoiceLabels } from './choices.js';
 import { InventoryExpiryValue } from './expiry.js';
@@ -84,6 +85,7 @@ function DetailsBody({ kind, record, canEdit }: { readonly kind: InventoryKind; 
         </div>
       </dl> : null}
       {kind === 'servers' ? <ServerDetails id={record.id} canViewMaintenance={Object.hasOwn(record, 'notes')} canEdit={canEdit} /> : null}
+      {kind === 'servers' ? <AgentPanel serverId={record.id} /> : null}
     </div>
   );
 }

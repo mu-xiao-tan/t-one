@@ -127,6 +127,7 @@ describe('app client routes', () => {
       { name: 'workflowExecutions', authorizedAs: 'unrestricted' },
       { name: 'inventoryReminders', authorizedAs: 'settings:infraBook.inventoryReminders' },
       { name: 'inventoryReminderHistory', authorizedAs: 'settings:infraBook.inventoryReminders' },
+      { name: 'hostAgentSettings', authorizedAs: 'settings:infraBook.hostAgents' },
       { name: 'databaseExplorer', authorizedAs: 'unrestricted' },
       { name: 'dataBackup', authorizedAs: 'unrestricted' },
       // Personal settings belong to whoever is signed in, so they stay out of page authorization.
@@ -161,6 +162,7 @@ describe('app client routes', () => {
       '/settings/workflows/executions',
       '/settings/inventory-reminders',
       '/settings/inventory-reminders/history',
+      '/settings/host-agents',
       '/settings/database-explorer',
       '/settings/data-backup',
     ]);

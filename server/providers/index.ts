@@ -1,3 +1,4 @@
+import HostAgentProvider from './host-agent-permissions.js';
 import InventoryPermissions from './inventory-permissions.js';
 import InventoryRemindersProvider from './inventory-reminders.js';
 import PlatformSettingsProvider from './platform-settings.js';
@@ -9,6 +10,7 @@ const serviceProviders: readonly ApplicationServiceProviderConstructor[] = [
   PlatformSettingsProvider,
   InventoryPermissions,
   InventoryRemindersProvider,
+  HostAgentProvider,
 ];
 
 export default serviceProviders;

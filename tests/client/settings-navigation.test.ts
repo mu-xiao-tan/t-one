@@ -54,7 +54,10 @@ function find(
 
 const automationCategory = () => [
   'systemSettings.automation',
-  [['inventoryReminderSettings', '/settings/inventory-reminders']],
+  [
+    ['inventoryReminderSettings', '/settings/inventory-reminders'],
+    ['hostAgentSettings', '/settings/host-agents'],
+  ],
 ];
 
 const catalog = (

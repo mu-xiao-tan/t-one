@@ -1,0 +1,224 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { authenticationToken, type AuthEnv } from '@nocobase/app-plugin-authentication';
+import { authorizationToken, type AuthorizationEnv } from '@nocobase/app-plugin-authorization/server';
+import type { Application } from '@nocobase/app-server/application';
+import {
+  ApiError, apiErrorHandler, apiErrorResponse, apiErrorResponses, apiValidator, dataResponse, defineApiRoutes,
+  describeRoute, executeIdempotentMutation, listResponse, repositoryIdempotencyToken,
+} from '@nocobase/app-server/router';
+import { databaseManagerToken, type DatabaseConnection } from '@nocobase/db';
+import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { createMiddleware } from 'hono/factory';
+import { z } from 'zod';
+import { HostAgentAccess, hostAgentsToken, type HostAgentAction } from '../providers/host-agent-permissions.js';
+import { agentError, credentialPattern, invalidCredential } from '../providers/host-agent-state.js';
+import InventoryService from '../providers/inventory.js';
+import { denied, missing } from '../providers/inventory-validation.js';
+import {
+  assignInput, configureInput, definitionResponse, detailResponse, emptyInput, heartbeatInput, heartbeatResponse,
+  historyMeta, historyQuery, historyResponse, inviteInput, operationHeader, policyResponse, resultInput,
+  serverParams, summaryQuery, summaryResponse, waveInput, waveResponse,
+} from './host-agent-schemas.js';
+
+type RouteEnv = AuthEnv & AuthorizationEnv & { Variables: { hostAgentCredential: string } };
+const ok = z.object({ ok: z.literal(true) });
+const tags = ['HostAgents'];
+const recordErrors = { ...apiErrorResponses, '404': apiErrorResponse(404) };
+const mutationErrors = { ...recordErrors, '400': apiErrorResponse(400), '409': apiErrorResponse(409), '413': apiErrorResponse(413) };
+const deviceErrors = { '401': apiErrorResponse(401), '413': apiErrorResponse(413), '500': apiErrorResponse(500), '503': apiErrorResponse(503) };
+const noStore = createMiddleware<RouteEnv>(async (c, next) => {
+  c.header('Cache-Control', 'no-store');
+  await next();
+});
+const smallBody = bodyLimit({ maxSize: 4_096, onError: (c) => apiErrorHandler(
+  new ApiError({ status: 'INVALID_ARGUMENT', httpStatus: 413, reason: 'BODY_TOO_LARGE', domain: 'hostAgents', message: 'The host Agent body exceeds 4096 bytes.' }), c,
+) });
+const deviceTimeout = createMiddleware<RouteEnv>(async (_c, next) => {
+  const timer = new AbortController();
+  const deadline = delay(10_000, undefined, { signal: timer.signal }).then(() => {
+    throw agentError('UNAVAILABLE', 'HOST_AGENT_REQUEST_TIMEOUT', 'The host Agent request timed out.');
+  });
+  try {
+    await Promise.race([next(), deadline]);
+  } finally {
+    timer.abort();
+  }
+});
+const bearer = createMiddleware<RouteEnv>(async (c, next) => {
+  const header = c.req.header('Authorization');
+  if (!header?.startsWith('Bearer ') || !credentialPattern.test(header.slice(7))) throw invalidCredential();
+  c.set('hostAgentCredential', header.slice(7));
+  await next();
+});
+
+export default defineApiRoutes((app: Application) => {
+  const auth = app.container.resolve(authenticationToken);
+  const authz = app.container.resolve(authorizationToken);
+  const db = app.container.resolve(databaseManagerToken);
+  const service = app.container.resolve(hostAgentsToken);
+  const protection = app.container.resolve(repositoryIdempotencyToken);
+  const access = new HostAgentAccess(new InventoryService(db, authz));
+  const router = new Hono<RouteEnv>();
+  const browser = [noStore, auth.required(), authz.middleware()] as const;
+  const device = [noStore, deviceTimeout, bearer, smallBody] as const;
+
+  router.post('/hostAgents/v1/enroll', noStore, deviceTimeout, smallBody, describeRoute({
+    tags, operationId: 'enrollHostAgent', summary: 'Enroll a Linux host Agent', description: 'Authenticates using a one-time invitation. No session is accepted as a device credential.',
+    security: [], responses: { '200': dataResponse(z.object({ credential: z.string() })), ...deviceErrors },
+  }), apiValidator('json', inviteInput), async (c) => c.json({ data: await service.enroll(c.req.valid('json').token) }));
+  router.post('/hostAgents/v1/heartbeat', ...device, describeRoute({
+    tags, operationId: 'acceptHostAgentHeartbeat', summary: 'Accept the latest host Agent heartbeat', description: 'Requires the host Agent Bearer credential.',
+    security: [], responses: { '200': dataResponse(heartbeatResponse), '400': apiErrorResponse(400), ...deviceErrors },
+  }), apiValidator('json', heartbeatInput), async (c) => c.json({ data: await service.heartbeat(c.var.hostAgentCredential, c.req.valid('json')) }));
+  router.post('/hostAgents/v1/policy', ...device, describeRoute({
+    tags, operationId: 'getHostAgentPolicy', summary: 'Get the selected host Agent update', description: 'Requires the host Agent Bearer credential. No request body; does not count as a heartbeat.',
+    security: [], responses: { '200': dataResponse(policyResponse), ...deviceErrors },
+  }), async (c) => c.json({ data: await service.policy(c.var.hostAgentCredential) }));
+  router.post('/hostAgents/v1/updateResult', ...device, describeRoute({
+    tags, operationId: 'reportHostAgentUpdateResult', summary: 'Report a host Agent update result', description: 'Requires the host Agent Bearer credential. Repeating an already accepted stage changes nothing.',
+    security: [], responses: { '200': dataResponse(ok), '404': apiErrorResponse(404), '409': apiErrorResponse(409), ...deviceErrors },
+  }), apiValidator('json', resultInput), async (c) => {
+    await service.result(c.var.hostAgentCredential, c.req.valid('json'));
+    return c.json({ data: { ok: true } });
+  });
+
+  function requireAccess(action?: HostAgentAction) {
+    return createMiddleware<RouteEnv>(async (c, next) => {
+      const view = await access.view(c.var.authz);
+      const policy = action ? await access.requireAction(c.var.authz, action) : undefined;
+      const parsed = serverParams.safeParse(c.req.param());
+      if (parsed.success) await access.requireRow(db.connection(), c.var.authz, view, parsed.data.serverId, policy);
+      await next();
+    });
+  }
+
+  async function state(c: Context<RouteEnv>, serverId: string) {
+    const connection = db.connection();
+    const [details, capabilities] = await Promise.all([service.state(serverId, connection), access.capabilities(connection, c.var.authz, serverId)]);
+    return { data: { ...details, capabilities } };
+  }
+
+  async function authorizeMutation(c: Context<RouteEnv>, tx: DatabaseConnection, action: HostAgentAction, serverId: string) {
+    const [view, policy] = await Promise.all([access.view(c.var.authz), access.requireAction(c.var.authz, action)]);
+    await access.requireRow(tx, c.var.authz, view, serverId, policy);
+  }
+
+  async function mutate<T>(c: Context<RouteEnv>, serverId: string, action: HostAgentAction, key: string, input: T,
+    write: (tx: DatabaseConnection, actor: { id: string }) => Promise<void>) {
+    const principal = await protection.principal(c);
+    if (!principal) throw denied();
+    const connection = db.connection();
+    const actor = { id: c.var.authz.identity.principal.id };
+    const result = await executeIdempotentMutation({
+      connection, key, principal, operation: `hostAgents/${serverId}/${action}`, input,
+      authorize: () => authorizeMutation(c, connection, action, serverId),
+      authorizeReplay: () => authorizeMutation(c, connection, action, serverId),
+      execute: async (tx) => {
+        await authorizeMutation(c, tx, action, serverId);
+        await write(tx, actor);
+        return { ok: true };
+      },
+    });
+    c.header('Idempotency-Replayed', String(result.replayed));
+    return state(c, serverId);
+  }
+
+  router.get('/hostAgents', ...browser, requireAccess(), describeRoute({
+    tags, operationId: 'getHostAgentSummaries', summary: 'Get host Agent status for visible servers', description: 'Requires the Servers page and scoped server View. Unavailable IDs are omitted.',
+    responses: { '200': dataResponse(z.record(z.string(), summaryResponse.extend({ canUpdate: z.boolean() }))), ...apiErrorResponses },
+  }), apiValidator('query', summaryQuery), async (c) => {
+    const connection = db.connection();
+    const view = await access.view(c.var.authz);
+    const ids = await access.visibleIds(connection, view, [...new Set(c.req.valid('query').serverIds.split(','))]);
+    const [statuses, updateIds] = await Promise.all([service.summaries(ids), access.updateIds(connection, c.var.authz, ids)]);
+    return c.json({ data: Object.fromEntries(Object.entries(statuses).map(([id, summary]) => [id, {
+      ...summary, canUpdate: updateIds.has(id) && ['online', 'offline', 'pending'].includes(summary.state),
+    }])) });
+  });
+  router.post('/hostAgents/updateWaves', ...browser, requireAccess('update'), smallBody, describeRoute({
+    tags, operationId: 'createHostAgentUpdateWave', summary: 'Assign or pause a stable version for up to 50 selected servers',
+    description: 'Every server requires current scoped View and Update. A failed target rolls back the entire wave.',
+    responses: { '200': dataResponse(waveResponse), ...mutationErrors },
+  }), apiValidator('header', operationHeader), apiValidator('json', waveInput), async (c) => {
+    const { serverIds: requested, version } = c.req.valid('json');
+    const serverIds = [...new Set(requested)].sort();
+    const principal = await protection.principal(c);
+    if (!principal) throw denied();
+    const view = await access.view(c.var.authz);
+    const connection = db.connection();
+    const authorize = async (tx: DatabaseConnection) => {
+      if ((await access.visibleIds(tx, view, serverIds)).length !== serverIds.length) throw missing();
+      if ((await access.updateIds(tx, c.var.authz, serverIds)).size !== serverIds.length) throw denied();
+    };
+    const result = await executeIdempotentMutation({
+      connection, key: c.req.valid('header')['idempotency-key'], principal, operation: 'hostAgents/updateWaves', input: { serverIds, version },
+      authorize: () => authorize(connection), authorizeReplay: () => authorize(connection),
+      execute: async (tx) => {
+        await authorize(tx);
+        return service.assignWave(tx, serverIds, { id: c.var.authz.identity.principal.id }, version);
+      },
+    });
+    c.header('Idempotency-Replayed', String(result.replayed));
+    return c.json({ data: result.data });
+  });
+  router.get('/hostAgents/:serverId', ...browser, requireAccess(), describeRoute({
+    tags, operationId: 'getHostAgentState', summary: 'Get a server’s host Agent state', responses: { '200': dataResponse(detailResponse), ...recordErrors },
+  }), apiValidator('param', serverParams), async (c) => c.json(await state(c, c.req.valid('param').serverId)));
+  router.post('/hostAgents/:serverId/invite', ...browser, requireAccess('bind'), smallBody, describeRoute({
+    tags, operationId: 'inviteHostAgent', summary: 'Issue a single-use host Agent invitation',
+    description: 'The raw token is never persisted or replayed. A fresh invitation replaces any outstanding invitation for this server.',
+    responses: { '200': dataResponse(z.object({ token: z.string(), expiresAt: z.iso.datetime() })), ...mutationErrors },
+  }), apiValidator('param', serverParams), apiValidator('json', emptyInput), async (c) => {
+    const { serverId } = c.req.valid('param');
+    const data = await db.transaction(async (tx) => {
+      await authorizeMutation(c, tx, 'bind', serverId);
+      return service.invite(tx, serverId, { id: c.var.authz.identity.principal.id });
+    });
+    return c.json({ data });
+  });
+  router.post('/hostAgents/:serverId/revoke', ...browser, requireAccess('bind'), smallBody, describeRoute({
+    tags, operationId: 'revokeHostAgent', summary: 'Revoke a host Agent or cancel an invitation', responses: { '200': dataResponse(detailResponse), ...mutationErrors },
+  }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', emptyInput), async (c) => {
+    const { serverId } = c.req.valid('param');
+    return c.json(await mutate(c, serverId, 'bind', c.req.valid('header')['idempotency-key'], c.req.valid('json'), (tx, actor) => service.revoke(tx, serverId, actor)));
+  });
+  router.put('/hostAgents/:serverId/config', ...browser, requireAccess('configure'), smallBody, describeRoute({
+    tags, operationId: 'configureHostAgent', summary: 'Set or clear the host Agent interval override', responses: { '200': dataResponse(detailResponse), ...mutationErrors },
+  }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', configureInput), async (c) => {
+    const { serverId } = c.req.valid('param');
+    const input = c.req.valid('json');
+    return c.json(await mutate(c, serverId, 'configure', c.req.valid('header')['idempotency-key'], input,
+      (tx, actor) => service.configure(tx, serverId, actor, input.intervalSeconds, input.expectedRevision)));
+  });
+  router.put('/hostAgents/:serverId/update', ...browser, requireAccess('update'), smallBody, describeRoute({
+    tags, operationId: 'assignHostAgentUpdate', summary: 'Assign a stable version or pause updates for one server', responses: { '200': dataResponse(detailResponse), ...mutationErrors },
+  }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', assignInput), async (c) => {
+    const { serverId } = c.req.valid('param');
+    const input = c.req.valid('json');
+    return c.json(await mutate(c, serverId, 'update', c.req.valid('header')['idempotency-key'], input,
+      (tx, actor) => service.assign(tx, serverId, actor, input.version)));
+  });
+  router.get('/hostAgents/:serverId/history', ...browser, requireAccess('history'), describeRoute({
+    tags, operationId: 'listHostAgentHistory', summary: 'List a permitted server’s host Agent executions and changes', responses: { '200': listResponse(historyResponse, historyMeta), ...recordErrors },
+  }), apiValidator('param', serverParams), apiValidator('query', historyQuery), async (c) => {
+    const { page, pageSize } = c.req.valid('query');
+    return c.json(await service.history(page, pageSize, c.req.valid('param').serverId));
+  });
+
+  const rootOnly = createMiddleware<RouteEnv>(async (c, next) => {
+    if (c.var.authz.identity.keyScope || !(await c.var.authz.snapshot()).unrestricted) throw denied();
+    await next();
+  });
+  router.get('/hostAgentWorkflows/definitions', ...browser, rootOnly, describeRoute({
+    tags, operationId: 'listHostAgentWorkflowDefinitions', summary: 'List the host Agent workflow definitions', responses: { '200': dataResponse(z.array(definitionResponse)), ...apiErrorResponses },
+  }), (c) => c.json({ data: service.definitions() }));
+  router.get('/hostAgentWorkflows/executions', ...browser, rootOnly, describeRoute({
+    tags, operationId: 'listHostAgentWorkflowExecutions', summary: 'List host Agent workflow executions', responses: { '200': listResponse(historyResponse, historyMeta), ...apiErrorResponses },
+  }), apiValidator('query', historyQuery), async (c) => {
+    const { page, pageSize } = c.req.valid('query');
+    return c.json(await service.history(page, pageSize));
+  });
+
+  return new Hono().route('/', router);
+});

@@ -1,6 +1,6 @@
 # 主机 Agent 设计、实施与验收计划
 
-本文件是 [产品路线](product-roadmap.md#主机-agent-首版边界) 的实施依据。已确认的顺序是 **先交付 Linux，Linux 验收通过后再完善 Windows**。本文中的接口和实现是设计，验收项尚未执行。非 Agent 需求保留在[原待办](product-roadmap.md#非-agent-待办)，不混入本次交付。
+本文件是 [产品路线](product-roadmap.md#主机-agent-首版边界) 的实施依据。**先交付 Linux，Linux 验收通过后再完善 Windows**。Linux 代码已接通，稳定发布仍须满足下述门槛。非 Agent 需求保留在[原待办](product-roadmap.md#非-agent-待办)，不混入本次交付。
 
 ## 交付目标与边界
 
@@ -78,6 +78,48 @@
 | **A12** | GitHub Actions 自动发布 | PR 测试不带发布权限；使用测试发布标签跑通从构建到预发布资产，校验 Git 提交、产物版本、大小、摘要和签名；失败构建不产生公开稳定 Release，不覆盖同版本资产。 |
 | **A13** | Linux 端到端和交付 | **发布前**：P0 每个必验 Linux 目标执行 A02–A11 所涉平台路径；按[远程调试规则](../.agents/rules/remote-debug.md)以隔离库验证 `/api/healthz` 及浏览器实际页面。确认既有台账不被改写，支持表、版本和回退手册齐全。**发布后**：从公开 Release 匿名下载，独立验签并核对包摘要与已验收产物一致；不一致则不向设备开放该版升级。 |
 | **A14** | Windows 后续交付 | 7601 SP1 x64 和各声称支持的 Windows 版本分别记补丁与工具链；在实际 HTTPS 服务跑 A02–A11，验证 SCM、自启动、在用程序切换及失败回滚。用同一 CI 验证 Windows 资产构建／签名／发布，不允许兼容包误装标准包。 |
+
+## Linux 安装与运维
+
+Agent 与 T-One 应用独立发布。仅在后文平台矩阵验收后声明发行版支持。目标机须有 systemd、管理员权限及到看板 HTTPS 入口的出站连通性；更新还需访问 GitHub Release。使用标准 Linux amd64 包，不需要 Go 或 Node.js。没有可验签的正式包时，只在隔离环境验收，不跳过证书或签名检查。
+
+1. 从 [T-One Releases](https://github.com/mu-xiao-tan/t-one/releases) 取得同一个 `agent-v*` 发布的压缩包、签名清单及签名。使用发行方独立公布的 Ed25519 公钥（DER SPKI）和清单内的包摘要核对资产后解压。不把 Release 中与包一同下载的校验文件当成独立信任来源。
+
+   ```bash
+   profile=t-one-agent-linux-amd64-standard
+   openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey agent-release-public.der \
+     -in "$profile.manifest.json" -sigfile "$profile.manifest.sig" &&
+     hash=$(jq -er '.sha256' "$profile.manifest.json") &&
+     printf '%s  %s\n' "$hash" "$profile.tar.gz" | sha256sum -c - &&
+     tar -xzf "$profile.tar.gz" &&
+     ./t-one-agent version
+   ```
+
+2. 在已有服务器详情的「主机 Agent」区块创建一次性邀请。在该主机上执行下列命令，按提示粘贴 Token；不要放入命令参数或日志。服务器地址包含部署基路径。安装与自启只涉及 Agent。本机后台进程使用专用非 root 账号。
+
+   ```bash
+   sudo ./t-one-agent login --server https://t-one.example.com/main/
+   sudo ./t-one-agent service install
+   /opt/t-one-agent/current/t-one-agent service status
+   ```
+
+3. 在服务器详情确认在线与版本；应用设置「主机 Agent」支持逐台覆盖 `intervalSeconds`（5–3600 秒）和查看已应用修订号。留空恢复本机默认值；用 `sudo /opt/t-one-agent/current/t-one-agent config show` 区分生效值与来源。CLI 的 `config set intervalSeconds 30` 修改本机值，`config validate` 仅读取校验。查看系统日志：`journalctl -u t-one-agent.service -u t-one-agent-update.service`。心跳失联不等于主机关机。
+
+4. 在应用设置仅给明确选定的设备指定稳定版本，再逐步扩大。用 `sudo /opt/t-one-agent/t-one-agent-updater update --check` 检查而不切换，或去掉 `--check` 立即执行已分配版本。系统定时器使用相同入口。运行中的服务更新后会重启并核验本地就绪；已停止的服务保持停止，通过 CLI `service start` 启动并完成核验。失败时自动恢复原版本，后台区分回退、失败和结果未知；先暂停后续分配并看日志，不手改 `current` 或更新日志文件。
+
+5. 用 `sudo /opt/t-one-agent/current/t-one-agent service uninstall` 移除服务和更新定时器。它保留 `/etc/t-one-agent/` 配置与设备身份及 `/opt/t-one-agent/` 安装目录。要阻止该设备继续上报，还须在服务器详情撤销身份；后台撤销不停止目标机进程。
+
+### 发布准备
+
+GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `AGENT_SIGNING_PUBLIC_KEY_BASE64`（32 字节公钥的 Base64），保护环境及 `agent-v*` 标签。只给已合入 `main` 的提交打标签。`agent-vX.Y.Z-rc.N` 只供预发布安装验收，不会作为稳定设备更新候选；两种标签都走相同的构建和验签流程。正式发布前先验证仓库及资产支持匿名下载；只发布通过完整验收的版本。
+
+### 本机验证与新机器复验
+
+- 本机基线：Ubuntu 24.04.5 LTS，Linux 7.0.14-26-pve，amd64，systemd 255，Go 1.27.4。浏览器与真实客户端连接隔离 SQLite 实例，使用保留 `/main/` 的本地 HTTPS 反代；不访问生产数据或修改宿主机 systemd。
+- 本机证据：Linux Go 竞态测试；独立 OpenSSL 验签、资产摘要与 RC 二进制 CLI；前后端类型检查、SQLite 迁移回滚、设备接入和权限测试。两条台账分别接入真实客户端：A 停止上报后失联，B 保持在线；A 恢复后显示新上报的版本，撤销 A 后其凭据返回 401，B 仍返回 200。后台覆盖为 7 秒并收到生效回执，清除后恢复本机 5 秒。签名、切换和回退的 Go 测试不等同于 systemd 实机验收。
+- 在隔离实例的真实设置页面只选中 B 下发一个更新批次：页面确认已记录 1 台设备，详情仍显示「等待更新」，没有将分配当成安装成功。
+- 新机器须用 Debian 12/13、CentOS Stream 9/10 amd64 干净环境逐项执行 A02–A11：尤其是专用用户与文件所有权、重复安装、服务启停和主机重启自启、定时触发的真实换版、已停止服务的待启动验证、新版拉起失败后的回退及卸载。不得把本机命名空间代替发行版实测。
+- A12/A13 尚未放行：在受保护 GitHub 环境配置签名后，走 RC 发布并匿名下载验签；提供本分支实例的远程 HTTPS 入口，验收页面与 `/api/healthz`。现有远程入口未连接此工作树，接线台需有权账号切换并核对。未创建稳定标签、未部署生产。
 
 ## 证据记录与最终放行
 

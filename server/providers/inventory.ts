@@ -9,6 +9,7 @@ import type {
 import { inventoryExpiryBounds, type InventoryExpiryState } from '../../shared/inventory-expiry.js';
 import { inventory, inventoryKinds, supportsInventoryBatch, type InventoryField, type InventoryKind } from '../../shared/inventory.js';
 import { providerLogoSource } from '../../shared/provider-logo-url.js';
+import { assertNoActiveHostAgents } from './host-agent-state.js';
 import {
   assigneeCollection, assigneeResource, inventoryOperations, inventoryResourceId, type InventoryAction,
 } from './inventory-permissions.js';
@@ -577,8 +578,18 @@ export default class InventoryService {
     return view.read && view.read !== true ? store.narrow({ delete: { scope: view.read.scope } }) : store;
   }
 
+  private async checkServerRemoval(connection: DatabaseConnection, policy: RepositoryPolicy, ids: readonly string[]): Promise<void> {
+    const write = policy.delete;
+    if (!write) throw denied();
+    const scope = write === true ? true : write.scope;
+    const store = connection.repository(inventory.servers.collection).withPolicy({ ...noWrites, read: { scope, fields: ['id'] } });
+    if (await store.count({ filter: idsFilter(ids) }) !== ids.length) throw missing();
+    await assertNoActiveHostAgents(connection, ids);
+  }
+
   async remove(access: InventoryAccess, kind: InventoryKind, id: string, connection: DatabaseConnection): Promise<{ id: string }> {
     const store = await this.deleteStore(access, kind, connection);
+    if (kind === 'servers') await this.checkServerRemoval(connection, store.explainPolicy(), [id]);
     try { await store.deleteOne({ filter: { id } }); }
     catch (error) { throw inventoryDatabaseError(error); }
     return { id };
@@ -587,6 +598,7 @@ export default class InventoryService {
   async batchRemove(access: InventoryAccess, kind: InventoryKind, ids: readonly string[], connection: DatabaseConnection): Promise<{ count: number }> {
     if (ids.length === 0 || ids.length > maxBatchIds) throw invalidField('ids', 'Select between one and one hundred records.');
     const store = await this.deleteStore(access, kind, connection);
+    if (kind === 'servers') await this.checkServerRemoval(connection, store.explainPolicy(), ids);
     try {
       const { deletedCount } = await store.deleteMany({ filter: idsFilter(ids) });
       // Throw inside the receipt transaction so a partial policy match cannot commit.

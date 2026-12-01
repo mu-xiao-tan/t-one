@@ -18,6 +18,8 @@ import { readTableUrlState, useTableUrlState } from '#hooks/use-table-url-state'
 import { inventoryExpiryBounds } from '../../../shared/inventory-expiry.js';
 import { inventory, supportsInventoryBatch, type InventoryField, type InventoryKind } from '../../../shared/inventory.js';
 import { inventoryRoutes, supportsExpiry } from './catalog.js';
+import { useAgentSummaries, type AgentSummary } from '../host-agents/model.js';
+import { AgentSummaryValue } from '../host-agents/status.js';
 import { InventoryExpiryQuickFilters, InventoryExpiryValue } from './expiry.js';
 import { AccessFeedback } from './feedback.js';
 import { InventoryListFilters } from './list-filters.js';
@@ -106,6 +108,9 @@ function InventoryListPage({ kind }: { readonly kind: InventoryKind }) {
   const readable = permissions?.view;
   const showLogo = readable?.includes('logoUrl');
   const rows = request.data?.data ?? noRows;
+  const agents = useAgentSummaries(kind === 'servers' && !request.error ? rows.map(({ id }) => id) : noIds, active);
+  const agentSummaries = agents.error ? undefined : agents.data?.data;
+  const agentUnavailable = Boolean(agents.error);
   const filtered = Boolean(filters.q || filterFields(kind).some(({ key }) => Object.hasOwn(filters, key)));
   const table = useTableUrlState({ ...tableOptions, active, revision: request.revision, rowCount: request.loading || request.error ? undefined : request.data?.meta.total });
   const state = resolveListState({ data: request.data, error: table.error ?? request.error }, rows.length, filtered);
@@ -127,6 +132,7 @@ function InventoryListPage({ kind }: { readonly kind: InventoryKind }) {
     if (key === 'updatedAt') return t('inventory.updatedAt');
     if (key === 'serversCount') return t('inventory.providerLinks.serversColumn');
     if (key === 'domainsCount') return t('inventory.providerLinks.domainsColumn');
+    if (key === 'hostAgent') return t('hostAgents.title');
     return t(`inventory.fields.${kind}.${key}`);
   };
 
@@ -153,6 +159,11 @@ function InventoryListPage({ kind }: { readonly kind: InventoryKind }) {
   const canReadName = permissions?.view.includes(titleField) ?? rows.some((row) => Object.hasOwn(row, titleField));
   // 名称始终是记录的主入口；没有名称字段权限时保留可点击的占位名称。
   columns.push({ accessorKey: titleField, enableHiding: false, header: ({ column }) => <DataTableColumnHeader column={column} title={columnLabel(titleField)} />, cell: ({ row }) => <InventoryName kind={kind} record={row.original} search={search} showName={canReadName} showLogo={showLogo} /> });
+  if (kind === 'servers') columns.push({
+    id: 'hostAgent', enableSorting: false,
+    header: () => columnLabel('hostAgent'),
+    cell: ({ row }) => <AgentSummaryValue agent={agentSummaries?.[row.original.id]} unavailable={agentUnavailable} />,
+  });
   const configurable = new Map<string, ColumnDef<InventoryRecord>>();
   for (const field of desktopFields) {
     configurable.set(field.key, { accessorKey: field.key, header: ({ column }) => <DataTableColumnHeader column={column} title={columnLabel(field.key)} />, cell: ({ row }) => (
@@ -194,7 +205,7 @@ function InventoryListPage({ kind }: { readonly kind: InventoryKind }) {
       toolbarEnd={showExpiry ? <InventoryExpiryQuickFilters path={listPath} filters={filters} active={active} onChange={(expiry) => update({ expiry })} /> : null}
       filtered={filtered} onClearFilters={() => update({ q: undefined, ...resetFilters(kind) })}
       onRetry={request.reload} emptyMessage={t(`inventory.${kind}.empty`)}
-      renderCard={({ original }, card) => <InventoryCard kind={kind} record={original} search={search} fields={cardFields} actions={card.actions} select={selectRow(original)} today={today} showName={canReadName} showLogo={showLogo} />}
+      renderCard={({ original }, card) => <InventoryCard kind={kind} record={original} search={search} fields={cardFields} actions={card.actions} select={selectRow(original)} today={today} showName={canReadName} showLogo={showLogo} agent={agentSummaries?.[original.id]} agentUnavailable={agentUnavailable} />}
     />
   );
 
@@ -334,7 +345,7 @@ function InventoryRelationLabels({ kind, fields, rows, active, children }: {
   return <RelationChoicesContext.Provider value={choices?.key === resultKey ? choices.data : emptyRelationChoices}>{children}</RelationChoicesContext.Provider>;
 }
 
-function InventoryCard({ kind, record, search, fields, actions, select, today, showName, showLogo }: {
+function InventoryCard({ kind, record, search, fields, actions, select, today, showName, showLogo, agent, agentUnavailable }: {
   readonly kind: InventoryKind; readonly record: InventoryRecord; readonly search: string;
   readonly fields: readonly InventoryField[];
   readonly actions: React.ReactNode;
@@ -342,6 +353,8 @@ function InventoryCard({ kind, record, search, fields, actions, select, today, s
   readonly today?: string;
   readonly showName: boolean;
   readonly showLogo?: boolean;
+  readonly agent?: AgentSummary;
+  readonly agentUnavailable: boolean;
 }) {
   const { t } = useTranslation();
   const relationMaps = useContext(RelationChoicesContext);
@@ -356,6 +369,12 @@ function InventoryCard({ kind, record, search, fields, actions, select, today, s
       </CardHeader>
       <CardContent>
         <dl className='grid min-w-0 gap-1 text-sm'>
+          {kind === 'servers' ? (
+            <div className='grid min-w-0 grid-cols-2 gap-2'>
+              <dt className='text-muted-foreground'>{t('hostAgents.title')}</dt>
+              <dd><AgentSummaryValue agent={agent} unavailable={agentUnavailable} /></dd>
+            </div>
+          ) : null}
           {fields.filter(({ key }) => record[key] != null).slice(0, 3).map((field) => (
             <div key={field.key} className='grid min-w-0 grid-cols-2 gap-2'>
               <dt className='text-muted-foreground'>{t(`inventory.fields.${kind}.${field.key}`)}</dt>

@@ -1,5 +1,6 @@
 import fileUi from '../extensions/nocobase-file-component-ui/locales/en-US.js';
 import { inventoryEnUS } from '../pages/inventory/locale.js';
+import hostAgentsEnUS from './host-agents-en-US.js';
 import reminderEnUS from '../pages/settings/inventory-reminders/en-US.js';
 import type { LocaleResource } from '@nocobase/i18n';
 
@@ -100,6 +101,7 @@ const enUS = {
     },
   },
   inventory: inventoryEnUS,
+  hostAgents: hostAgentsEnUS,
   inventoryReminders: reminderEnUS,
   home: {
     title: 'T-One Dashboard',

@@ -1,15 +1,11 @@
-import { useTranslation } from '@nocobase/i18n/client';
-import { ListFeedback } from '#components/list-feedback';
+import { AgentHistoryList } from '../../host-agents/history.js';
+import { hostAgentApi } from '../../host-agents/model.js';
 import { SettingsModulePage } from '../settings-module-page.js';
 
 export default function WorkflowExecutionsPage() {
-  const { t } = useTranslation();
   return (
     <SettingsModulePage>
-      <ListFeedback
-        state='empty'
-        empty={t('settings.workflows.emptyExecutions')}
-      />
+      <AgentHistoryList path='hostAgentWorkflows/executions' scope={hostAgentApi} workflow />
     </SettingsModulePage>
   );
 }

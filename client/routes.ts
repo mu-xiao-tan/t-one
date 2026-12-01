@@ -2,6 +2,7 @@ import dataBackupRoutes from './pages/settings/data-backup/routes.js';
 import databaseExplorerRoutes from './pages/settings/database-explorer/routes.js';
 import { Building2, Container, Globe, Home, Layers, Network, Server } from 'lucide-react';
 import personalSettingsRoutes from './pages/me/routes.js';
+import hostAgentSettingsRoutes from './pages/settings/host-agents/routes.js';
 import inventoryRemindersRoutes, { inventoryReminderDetailRoutes } from './pages/settings/inventory-reminders/routes.js';
 import workflowSettingsRoutes from './pages/settings/workflows/routes.js';
 import settingsShellRoutes from './pages/settings/shell-routes.js';
@@ -139,6 +140,7 @@ export function createApplicationRoutes(
     personalSettingsRoutes,
     workflowSettingsRoutes,
     inventoryRemindersRoutes,
+    hostAgentSettingsRoutes,
     ...(registered.plugins.some(
       ({ packageName }) =>
         packageName === '@nocobase/app-plugin-database-explorer',
