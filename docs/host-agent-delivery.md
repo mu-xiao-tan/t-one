@@ -111,7 +111,9 @@ Agent 与 T-One 应用独立发布。仅在后文平台矩阵验收后声明发�
 
 ### 发布准备
 
-GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `AGENT_SIGNING_PUBLIC_KEY_BASE64`（32 字节公钥的 Base64），保护环境及 `agent-v*` 标签。只给已合入 `main` 的提交打标签。`agent-vX.Y.Z-rc.N` 只供预发布安装验收，不会作为稳定设备更新候选；两种标签都走相同的构建和验签流程。正式发布前先验证仓库及资产支持匿名下载；只发布通过完整验收的版本。
+GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `AGENT_SIGNING_PUBLIC_KEY_BASE64`（32 字节公钥的 Base64），保护环境及 `agent-v*` 标签。只给已合入 `main` 的提交打标签。`agent-vX.Y.Z-rc.N` 公开为预发布，只供安装验收，不进入稳定设备更新；`agent-vX.Y.Z` 则由 Actions 签名并上传到未公开的发布草稿。
+
+稳定版先在隔离设备验证草稿中的同一批资产，确认更新及回退后，由维护者发布草稿，不重新构建或替换文件。发布后从公开地址匿名下载并独立验签，对比已验收摘要。在公开产物复验前，不给现有设备分配目标版本。
 
 ### 本机验证与新机器复验
 
