@@ -24,7 +24,7 @@ const help = `用法：t-one-agent <命令>
   login --server <HTTPS 地址>  从交互输入或标准输入读取一次性接入 Token
   config show|validate         查看生效配置或验证本机配置
   config set intervalSeconds N 设置本机默认心跳间隔（5–3600 秒）
-  service install|uninstall    安装或卸载 systemd 服务
+  service install|uninstall    安装或卸载` + serviceLabel + `服务
   service start|stop|restart|status
   update [--check]             检查或安装后台为本机分配的版本
   run                          前台运行，便于本机诊断
@@ -35,8 +35,13 @@ const help = `用法：t-one-agent <命令>
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	paths, err := systemPaths()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	app := application{
-		version: version, build: build, trustKey: releaseKey, paths: systemPaths(),
+		version: version, build: build, trustKey: releaseKey, paths: paths,
 		readInput: os.Stdin, out: os.Stdout, diagnostics: os.Stderr,
 		transport: &client.Transport{},
 	}
@@ -83,7 +88,9 @@ func (app application) run(ctx context.Context, args []string) error {
 		if len(rest) != 0 {
 			return errors.New("run 不接受参数")
 		}
-		return app.serve(ctx)
+		return app.runService(ctx)
+	case "_service":
+		return app.serviceMain(ctx, rest)
 	default:
 		return errors.New("未知命令，请运行 t-one-agent help")
 	}

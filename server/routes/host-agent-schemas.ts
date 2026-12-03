@@ -24,10 +24,11 @@ export const historyQuery = z.object({
 });
 export const emptyInput = z.strictObject({});
 export const inviteInput = z.strictObject({ token: z.string().max(47).regex(invitePattern) });
-export const heartbeatInput = z.strictObject({
-  version: reportedVersion, os: z.literal('linux'), arch: z.literal('amd64'), build: z.literal('standard'),
-  appliedRevision: revision, intervalSeconds,
-});
+const heartbeatFields = { version: reportedVersion, arch: z.literal('amd64'), appliedRevision: revision, intervalSeconds };
+export const heartbeatInput = z.discriminatedUnion('os', [
+  z.strictObject({ ...heartbeatFields, os: z.literal('linux'), build: z.literal('standard') }),
+  z.strictObject({ ...heartbeatFields, os: z.literal('windows'), build: z.enum(['standard', 'compat']) }),
+]);
 export const resultInput = z.strictObject({
   id, version: stableVersion, status: z.enum(deviceResults), message: z.string().max(1024).optional(),
 });

@@ -68,9 +68,9 @@ export type Update = RepositoryRecord & {
 
 export type Heartbeat = {
   version: string;
-  os: 'linux';
+  os: 'linux' | 'windows';
   arch: 'amd64';
-  build: string;
+  build: 'standard' | 'compat';
   appliedRevision: number;
   intervalSeconds: number;
 };

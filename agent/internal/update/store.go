@@ -209,7 +209,8 @@ func (s *releaseStore) resolve(ctx context.Context, target string) (string, erro
 }
 
 func (s *releaseStore) verify(ctx context.Context, version string, host Identity) (release, error) {
-	if host.OS != "linux" || !assetComponent(host.Arch) || !assetComponent(host.Build) || host.Protocol < 1 {
+	if !assetComponent(host.Arch) || host.Protocol < 1 ||
+		!(host.OS == "linux" && host.Build == "standard" || host.OS == "windows" && (host.Build == "standard" || host.Build == "compat")) {
 		return release{}, errors.New("invalid local Agent build identity")
 	}
 	base := s.assets + "/download/" + releaseTagPrefix + version + "/t-one-agent-" + host.OS + "-" + host.Arch + "-" + host.Build

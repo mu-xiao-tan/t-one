@@ -30,11 +30,13 @@ type Service struct {
 	Restart func(context.Context) error
 	Stop    func(context.Context) error
 	Health  func(context.Context, string) error
+	// SCM 需先停止旧进程，再将服务路径切到同一事务选定的版本。
+	StopBeforeSwitch bool
+	Select           func(string) error
 }
 
-// Controller manages a trusted Linux installation root containing current ->
-// versions/<version> and versions/<version>/t-one-agent. Run it as the owner of
-// that root (root in production), independently of the mutable current binary.
+// Controller manages a trusted installation root and its versioned executables.
+// Run it with administrative privileges, independently of the selected binary.
 // Report acknowledges updating before a remote request may activate; outcome
 // reports are durable and retried by Recover. It must tolerate duplicate calls.
 type Controller struct {
@@ -184,7 +186,15 @@ func (c Controller) Apply(ctx context.Context, req Request) (Result, error) {
 		if err := l.save(j); err != nil {
 			return j.Result, err
 		}
-		if err := l.switchTo(version); err != nil {
+		if running && c.Service.StopBeforeSwitch {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceTimeout)
+			err := c.Service.Stop(stopCtx)
+			cancel()
+			if err != nil {
+				return c.abort(ctx, l, j, err)
+			}
+		}
+		if err := c.switchTo(l, version); err != nil {
 			return c.abort(ctx, l, j, err)
 		}
 		if !running {
@@ -350,12 +360,12 @@ func (c Controller) abort(ctx context.Context, l layout, j *journal, cause error
 	}
 	opCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceTimeout)
 	defer cancel()
-	if !j.WasRunning {
+	if !j.WasRunning || c.Service.StopBeforeSwitch {
 		if err := c.Service.Stop(opCtx); err != nil {
 			return rollbackFailure(j, cause, err)
 		}
 	}
-	if err := l.switchTo(j.Previous); err != nil {
+	if err := c.switchTo(l, j.Previous); err != nil {
 		return rollbackFailure(j, cause, err)
 	}
 	if j.WasRunning {
@@ -368,6 +378,16 @@ func (c Controller) abort(ctx context.Context, l layout, j *journal, cause error
 	}
 	result, err := c.complete(ctx, l, j, RolledBack, "update did not complete; previous version restored")
 	return result, errors.Join(fmt.Errorf("Agent update rolled back: %w", cause), err)
+}
+
+func (c Controller) switchTo(l layout, version string) error {
+	if err := l.switchTo(version); err != nil {
+		return err
+	}
+	if c.Service.Select != nil {
+		return c.Service.Select(version)
+	}
+	return nil
 }
 
 func rollbackFailure(j *journal, cause, failure error) (Result, error) {

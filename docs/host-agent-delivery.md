@@ -134,6 +134,24 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 - [Linux 0.1.0 正式版](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.0) 发布的是同一份草稿，没有重新构建或更换资产。公开匿名下载与验收文件逐字节一致，使用独立公钥验签成功。Linux amd64 压缩包 SHA-256 为 `aee3cf8822241667f2c18c6999a5e2b1f6188fbd22f4727404f4cec8bbdcbb12`。未给现有设备分配本版本，未部署生产。
 - **A13 通过**：公开后在 Debian 12.15 用 GitHub 原始 HTTPS 地址执行 `update --check`，PID 和版本未变；原有 systemd 定时器随后匿名下载签名产物、换版并上报「更新成功」（PID `2095 → 2192`）。CentOS Stream 10 同样从公开 GitHub 获取产物，候选启动失败后恢复 RC 并上报「已回退」（PID `4156 → 4370`）。两台安装文件与 CI 产物一致，配置及身份摘要未变。测试虚机把 `api.github.com` 解析到 GitHub 真实地址以避开本机共享代理已耗尽的匿名配额，仍校验 GitHub TLS、无 API 令牌；共用代理仍可能限流，不向主机注入令牌。
 
+## Windows 安装与运维（P7，待验收）
+
+- 构建目标：Server 2016（Build 14393）及以后使用官方 Go 1.27.4 标准包；Server 2008 R2 SP1（Build 7601）、2012、2012 R2 使用锁定 SHA-256 的 XTLS `patched-1.27.4` 兼容工具链。均为 amd64。这是构建目标，不是已支持平台列表。7601 所需补丁和可信根证书以实际 HTTPS 验收为准。
+- 验签流程与 Linux 一致，资产前缀为 `t-one-agent-windows-amd64-standard` 或 `t-one-agent-windows-amd64-compat`。先用独立发布公钥验证签名和包摘要，再解压。首次安装固定构建类型，不能用另一类包覆盖。已包含 Windows 资产的稳定草稿须在 A14 通过后才可公开；公开 RC 仍只包含 Linux。
+- 在提升权限的 PowerShell 中先执行 `.\t-one-agent.exe login --server https://t-one.example.com/main/`，按提示粘贴服务器详情创建的一次性邀请，再执行 `.\t-one-agent.exe service install`。安装注册 `TOneAgent` 自动启动服务及 `T-One Agent Update` 计划任务。服务以 `LocalService` 运行，使用专用服务 SID 读取配置与身份，且只能写入自己的运行和策略状态目录；更新任务由 SYSTEM 运行固定的更新器。
+- 配置和设备身份位于系统 Program Files 下的 `T-One Agent\settings`，用 `config show`、`config set intervalSeconds 30` 和 `config validate` 管理。`service status` 查看 SCM 服务状态。在提升权限的 PowerShell 中执行 `& "$env:ProgramFiles\T-One Agent\t-one-agent-updater.exe" update --check` 检查已分配版本，去掉 `--check` 执行更新。换版前停止在用服务；原先停止的服务仍保持停止，直到执行 `service start` 并验证进程。不要手动修改 SCM 路径、安装选择或更新日志。`service uninstall` 移除服务和更新任务，保留配置与身份；另在看板撤销设备身份可阻止其继续上报。
+
+### A14 实施证据与未通过项
+
+| 用例 | 实测 | 状态 |
+| --- | --- | --- |
+| 标准与兼容构建、包与签名隔离 | 官方 Go 及锁定兼容 Go 均编译出 amd64 PE；用独立测试密钥生成并验证 Linux、Windows 标准与 Windows 兼容三组清单、签名及压缩包摘要。 | 本机构建通过，不是正式 CI 发布证据 |
+| 看板协议与更新流程回归 | 服务端类型检查、6 项 Agent API 集成测试、Linux Go 竞态测试通过；以 Linux 测试夹具验证停止、切换、新版启动失败后恢复，以及停止状态下等待显式启动。隔离 HTTPS 预览见[服务器台账](https://infra-book.woodcoal.cn/servers)，实际详情显示 Agent 区块。 | 服务端、Linux 回归通过；Windows SCM 未验证 |
+| 7601 SP1 x64 和其他 Windows 构建目标 | Microsoft Server 2008 R2 Enterprise 评估 VHD 已在 QEMU 引导到首次设置的许可界面，尚未确认系统为 SP1 Build 7601。标准版、2012 和 2012 R2 无实际系统验收证据。 | 7601 需要经授权的评估许可或已授权的 SP1 虚机；其余目标未验收 |
+| 正式发布门禁 | 尚未使用 GitHub 正式签名草稿在 Windows 验证。 | A14 未通过；不公开 Windows 包，不分配 Windows 稳定升级 |
+
+实机仍须核对补丁与可信 HTTPS，执行接入、权限拒绝、服务启停与重启自启、后台参数、定时签名更新、错签拒绝、失败回退、停止状态保持及卸载后配置保留。编译、测试签名和新版系统结果都不能替代 7601 验收。
+
 ## 证据记录与最终放行
 
 - 开始每个阶段前，在实现 PR 列出阶段号和相关验收编号；同一编号逐项填写 **未开始／实施中／通过／失败／阻塞**。记录字段：`阶段及编号 · Linux/Windows 环境及补丁 · T-One 提交和 Agent 版本 · 用例/命令 · 预期与实测 · 证据链接 · 复验人`。证据包括去敏后的日志、测试结果、截图、CI／Release 链接，不提交凭据和测试数据库。
