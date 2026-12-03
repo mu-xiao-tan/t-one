@@ -1,0 +1,274 @@
+import { randomUUID } from 'node:crypto';
+import { isUniqueConstraintViolation, type DatabaseConnection, type DatabaseManager } from '@nocobase/db';
+import { createRepositoryLifecycleStore, lifecycleDescriptionView, LifecycleRuntime, type LifecycleActor } from '@nocobase/lifecycle';
+import { bindingCollection, bindingLifecycle, updateCollection, updateLifecycle } from './host-agent-lifecycles.js';
+import {
+  agentError, auditCollection, digest, invalidCredential, inviteLifetimeMs,
+  maxConfigRevision, secret, summarize, targetCollection, type Audit, type AuditAction, type Binding,
+  type Heartbeat, type ResultReport, type Summary, type Target, type Update,
+} from './host-agent-state.js';
+
+const bindingFields = ['id', 'serverId', 'inviteExpiresAt', 'status', 'lifecycleVersion', 'lastSeen', 'version', 'os', 'arch', 'build', 'appliedRevision', 'effectiveIntervalSeconds'] as const;
+const summaryFields = ['target.serverId', 'binding.status', 'binding.version', 'binding.lastSeen', 'binding.effectiveIntervalSeconds'] as const;
+
+const stateConflict = () => agentError('ABORTED', 'HOST_AGENT_STATE_CHANGED', 'The host Agent state has changed.');
+const configConflict = () => agentError('ABORTED', 'HOST_AGENT_CONFIG_CHANGED', 'The Agent configuration changed; reload it before saving.');
+const inviteRejected = () => agentError('UNAUTHENTICATED', 'HOST_AGENT_INVALID_INVITE', 'The host Agent invitation is not valid.');
+const activeRequired = () => agentError('FAILED_PRECONDITION', 'HOST_AGENT_ACTIVE_REQUIRED', 'An active host Agent binding is required.');
+
+function targets(tx: DatabaseConnection) { return tx.repository<Target>(targetCollection); }
+function bindings(tx: DatabaseConnection) { return tx.repository<Binding>(bindingCollection); }
+function updates(tx: DatabaseConnection) { return tx.repository<Update>(updateCollection); }
+
+function targetFor(tx: DatabaseConnection, serverId: string) {
+  return targets(tx).findOne({ filter: { serverId } });
+}
+
+async function bindingFor(tx: DatabaseConnection, id: string | null | undefined) {
+  return id ? await bindings(tx).findOne({ filter: { id }, select: (select) => select.fields(...bindingFields) }) : undefined;
+}
+
+async function updateFor(tx: DatabaseConnection, id: string | null | undefined) {
+  return id ? await updates(tx).findOne({ filter: { id } }) : undefined;
+}
+
+async function audit(tx: DatabaseConnection, serverId: string, actor: LifecycleActor, kind: Audit['kind'], action: AuditAction,
+  details: Partial<Pick<Audit, 'recordId' | 'waveId' | 'from' | 'to' | 'version' | 'intervalSeconds' | 'revision'>> = {}) {
+  await tx.repository<Audit>(auditCollection).createOne({ values: {
+    serverId, kind, action, actorId: actor.id, at: new Date().toISOString(),
+    recordId: null, waveId: null, from: null, to: null, version: null, intervalSeconds: null, revision: null, ...details,
+  } });
+}
+
+export default class HostAgents {
+  private readonly runtime: LifecycleRuntime;
+
+  constructor(private readonly db: DatabaseManager) {
+    this.runtime = new LifecycleRuntime({ store: createRepositoryLifecycleStore(db) });
+    // These processes have no timed transitions or external effects. The device, not a job, reports progression.
+    this.runtime.register(bindingLifecycle);
+    this.runtime.register(updateLifecycle);
+  }
+
+  definitions() {
+    return this.runtime.names().map((name) => lifecycleDescriptionView(this.runtime, name));
+  }
+
+  // Browser writes and device reports serialize against the same target. Heartbeats use the cheaper
+  // conditional write on credential/revision and never advance this administrative mutation counter.
+  private async claim(tx: DatabaseConnection, target: Target) {
+    const { updatedCount } = await targets(tx).updateMany({ filter: { serverId: target.serverId, mutationVersion: target.mutationVersion },
+      values: { mutationVersion: target.mutationVersion + 1 } });
+    if (updatedCount !== 1) throw stateConflict();
+    return target;
+  }
+
+  private async managementTarget(tx: DatabaseConnection, serverId: string) {
+    const current = await targetFor(tx, serverId);
+    if (current) return this.claim(tx, current);
+    try {
+      return (await targets(tx).createOne({ values: { serverId, bindingId: null, updateId: null, revision: 0, intervalSeconds: null, mutationVersion: 0 } })).record;
+    } catch (error) {
+      if (isUniqueConstraintViolation(error)) throw stateConflict();
+      throw error;
+    }
+  }
+
+  private async authenticate(tx: DatabaseConnection, credential: string) {
+    const credentialDigest = digest(credential);
+    const binding = await bindings(tx).findOne({
+      filter: { credentialDigest, status: 'active' }, select: (select) => select.fields(...bindingFields),
+    });
+    if (!binding) throw invalidCredential();
+    const target = await targetFor(tx, binding.serverId);
+    if (!target || target.bindingId !== binding.id) throw invalidCredential();
+    return { binding, target, credentialDigest };
+  }
+
+  async summaries(serverIds: readonly string[]): Promise<Record<string, Summary>> {
+    if (!serverIds.length) return {};
+    // Caller supplies only authorized server ids. This projection never selects a digest.
+    const db = this.db.connection();
+    const rows = await db.query.selectFrom(`${targetCollection} as target`)
+      .innerJoin(`${bindingCollection} as binding`, 'target.bindingId', 'binding.id')
+      .where('target.serverId', 'in', serverIds)
+      .select(summaryFields)
+      .execute<Pick<Binding, 'serverId' | 'status' | 'version' | 'lastSeen' | 'effectiveIntervalSeconds'>>();
+    const now = Date.now();
+    const byId = new Map(rows.map((row) => [row.serverId, row]));
+    return Object.fromEntries(serverIds.map((id) => [id, summarize(byId.get(id), now)]));
+  }
+
+  async state(serverId: string, tx = this.db.connection()) {
+    const target = await targetFor(tx, serverId);
+    const [binding, update] = await Promise.all([bindingFor(tx, target?.bindingId), updateFor(tx, target?.updateId)]);
+    const now = Date.now();
+    const summary = summarize(binding, now);
+    // No device message is stored or reflected. An Agent may include paths, credentials or other host data in it.
+    const unconfirmed = update?.status === 'succeeded' && (binding?.id !== update.bindingId ||
+      binding?.version !== update.version || !binding.lastSeen || Date.parse(binding.lastSeen) < Date.parse(update.statusChangedAt));
+    const overdue = update?.status === 'updating' && now - Date.parse(update.statusChangedAt) >= 15 * 60_000;
+    const status = unconfirmed || overdue ? 'unknown' : update?.status;
+    return {
+      serverId, ...summary, os: binding?.os ?? null, arch: binding?.arch ?? null, build: binding?.build ?? null,
+      inviteExpiresAt: binding?.status === 'invited' && Date.parse(binding.inviteExpiresAt) > now ? binding.inviteExpiresAt : null,
+      config: { revision: target?.revision ?? 0, intervalSeconds: target?.intervalSeconds ?? null,
+        appliedRevision: binding?.appliedRevision ?? null, effectiveIntervalSeconds: binding?.effectiveIntervalSeconds ?? null },
+      update: update && status ? { id: update.id, waveId: update.waveId, version: update.version, status, enabled: update.enabled, updatedAt: update.statusChangedAt, message: null } : null,
+    };
+  }
+
+  async invite(tx: DatabaseConnection, serverId: string, actor: LifecycleActor) {
+    const target = await this.managementTarget(tx, serverId);
+    const previous = await bindingFor(tx, target.bindingId);
+    if (previous?.status === 'active') throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_ALREADY_BOUND', 'This server already has a host Agent binding.');
+    if (previous?.status === 'invited') {
+      await this.runtime.fire(bindingLifecycle.name, previous.id, 'replaceInvite', { actor, transaction: tx });
+      await bindings(tx).updateOne({ filter: { id: previous.id }, values: { inviteDigest: null } });
+      await audit(tx, serverId, actor, 'binding', 'replaceInvite', { recordId: previous.id, from: 'invited', to: 'replaced' });
+    }
+    const token = secret('tai');
+    const id = randomUUID();
+    const expiresAt = new Date(Date.now() + inviteLifetimeMs).toISOString();
+    await this.runtime.create(bindingLifecycle.name, { id, serverId, inviteDigest: digest(token), inviteExpiresAt: expiresAt }, { actor, transaction: tx });
+    await targets(tx).updateOne({ filter: { serverId }, values: { bindingId: id } });
+    await audit(tx, serverId, actor, 'binding', 'invite', { recordId: id, to: 'invited' });
+    return { token, expiresAt };
+  }
+
+  async enroll(token: string) {
+    const inviteDigest = digest(token);
+    return this.db.transaction(async (tx) => {
+      const invitation = await bindings(tx).findOne({ filter: { inviteDigest, status: 'invited' }, select: (select) => select.fields(...bindingFields) });
+      if (!invitation || Date.parse(invitation.inviteExpiresAt) <= Date.now()) throw inviteRejected();
+      const target = await targetFor(tx, invitation.serverId);
+      if (target?.bindingId !== invitation.id) throw inviteRejected();
+      try { await this.claim(tx, target); }
+      catch (error) { if (error instanceof Error && 'reason' in error && error.reason === 'HOST_AGENT_STATE_CHANGED') throw inviteRejected(); throw error; }
+      if (Date.parse(invitation.inviteExpiresAt) <= Date.now()) throw inviteRejected();
+      const credential = secret('tad');
+      const actor = { id: `device:${invitation.id}`, system: true };
+      await this.runtime.fire(bindingLifecycle.name, invitation.id, 'enroll', { actor, transaction: tx });
+      await bindings(tx).updateOne({ filter: { id: invitation.id }, values: { inviteDigest: null, activeServerId: target.serverId, credentialDigest: digest(credential) } });
+      await audit(tx, target.serverId, actor, 'binding', 'enroll', { recordId: invitation.id, from: 'invited', to: 'active' });
+      return { credential };
+    });
+  }
+
+  async revoke(tx: DatabaseConnection, serverId: string, actor: LifecycleActor) {
+    const target = await targetFor(tx, serverId);
+    if (!target) return;
+    await this.claim(tx, target);
+    const binding = await bindingFor(tx, target.bindingId);
+    if (binding?.status !== 'active' && binding?.status !== 'invited') return;
+    await this.runtime.fire(bindingLifecycle.name, binding.id, 'revoke', { actor, transaction: tx });
+    await bindings(tx).updateOne({ filter: { id: binding.id }, values: { activeServerId: null, inviteDigest: null, credentialDigest: null } });
+    const update = await updateFor(tx, target.updateId);
+    if (update?.enabled) await this.pause(tx, update, actor);
+    await audit(tx, serverId, actor, 'binding', 'revoke', { recordId: binding.id, from: binding.status, to: 'revoked' });
+  }
+
+  async configure(tx: DatabaseConnection, serverId: string, actor: LifecycleActor, intervalSeconds: number | null, expected: number) {
+    const target = await this.managementTarget(tx, serverId);
+    if (target.revision !== expected) throw configConflict();
+    if (target.intervalSeconds === intervalSeconds) return;
+    if (target.revision === maxConfigRevision) throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_CONFIG_LIMIT', 'No further revisions can be created.');
+    const revision = target.revision + 1;
+    await targets(tx).updateOne({ filter: { serverId }, values: { revision, intervalSeconds } });
+    await audit(tx, serverId, actor, 'config', 'configure', { revision, intervalSeconds });
+  }
+
+  private async pause(tx: DatabaseConnection, update: Update, actor: LifecycleActor, waveId = update.waveId) {
+    if (update.status === 'waiting') await this.runtime.fire(updateLifecycle.name, update.id, 'pause', { actor, transaction: tx });
+    await updates(tx).updateOne({ filter: { id: update.id }, values: { enabled: false } });
+    await audit(tx, update.serverId, actor, 'update', 'pause', { recordId: update.id, waveId, from: update.status, to: update.status === 'waiting' ? 'paused' : update.status, version: update.version });
+  }
+
+  async assign(tx: DatabaseConnection, serverId: string, actor: LifecycleActor, version: string | null, waveId: string | null = null) {
+    const target = await this.managementTarget(tx, serverId);
+    const current = await updateFor(tx, target.updateId);
+    if (version === null) {
+      if (current?.enabled) await this.pause(tx, current, actor, waveId ?? current.waveId);
+      return;
+    }
+    const binding = await bindingFor(tx, target.bindingId);
+    if (binding?.status !== 'active') throw activeRequired();
+    if (current?.enabled && current.bindingId === binding.id && current.version === version) return;
+    if (current?.enabled) await this.pause(tx, current, actor, waveId ?? current.waveId);
+    const id = randomUUID();
+    await this.runtime.create(updateLifecycle.name, { id, serverId, bindingId: binding.id, version, waveId, enabled: true }, { actor, transaction: tx });
+    await targets(tx).updateOne({ filter: { serverId }, values: { updateId: id } });
+    await audit(tx, serverId, actor, 'update', 'assign', { recordId: id, waveId, to: 'waiting', version });
+  }
+
+  async assignWave(tx: DatabaseConnection, serverIds: string[], actor: LifecycleActor, version: string | null) {
+    const waveId = randomUUID();
+    await tx.repository('infraHostAgentWaves').createOne({ values: { id: waveId, serverIds, version, actorId: actor.id, createdAt: new Date().toISOString() } });
+    for (const id of serverIds) await this.assign(tx, id, actor, version, waveId);
+    return { waveId, serverIds };
+  }
+
+  private async offer(tx: DatabaseConnection, target: Target, bindingId: string) {
+    const update = await updateFor(tx, target.updateId);
+    return update?.enabled && update.bindingId === bindingId && (update.status === 'waiting' || update.status === 'updating')
+      ? { id: update.id, version: update.version } : null;
+  }
+
+  async policy(credential: string) {
+    const tx = this.db.connection();
+    const { binding, target } = await this.authenticate(tx, credential);
+    return { update: await this.offer(tx, target, binding.id) };
+  }
+
+  async heartbeat(credential: string, heartbeat: Heartbeat) {
+    const lastSeen = new Date().toISOString();
+    return this.db.transaction(async (tx) => {
+      const { binding, target, credentialDigest } = await this.authenticate(tx, credential);
+      if (heartbeat.appliedRevision > target.revision || (heartbeat.appliedRevision === target.revision &&
+        target.intervalSeconds !== null && heartbeat.intervalSeconds !== target.intervalSeconds)) {
+        throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_INVALID_ACK', 'The reported configuration revision or interval is not valid for this device.');
+      }
+      const { version, os, arch, build, appliedRevision, intervalSeconds } = heartbeat;
+      // An older in-flight heartbeat may still be acknowledged, but must not overwrite any portion of
+      // a newer accepted snapshot (including the version used to confirm an update).
+      const { updatedCount } = await tx.query.updateTable(bindingCollection).set({ lastSeen, version, os, arch, build, appliedRevision, effectiveIntervalSeconds: intervalSeconds })
+        .where('id', '=', binding.id).where('credentialDigest', '=', credentialDigest).where('status', '=', 'active')
+        .where((eb) => eb.or([eb('lastSeen', 'is', null), eb('lastSeen', '<=', lastSeen)]))
+        .where((eb) => eb.or([eb('appliedRevision', 'is', null), eb('appliedRevision', '<=', appliedRevision)]))
+        .execute();
+      if (!updatedCount && !(await bindings(tx).exists({ filter: { id: binding.id, credentialDigest, status: 'active' } }))) throw invalidCredential();
+      return { revision: target.revision, intervalSeconds: target.intervalSeconds, update: await this.offer(tx, target, binding.id) };
+    });
+  }
+
+  async result(credential: string, report: ResultReport) {
+    return this.db.transaction(async (tx) => {
+      const { binding, target } = await this.authenticate(tx, credential);
+      const filter = { id: report.id, bindingId: binding.id, serverId: target.serverId, version: report.version };
+      let update = await updates(tx).findOne({ filter });
+      if (!update) throw agentError('NOT_FOUND', 'HOST_AGENT_UPDATE_NOT_FOUND', 'The host Agent update was not found.');
+      const actor = { id: `device:${binding.id}`, system: true };
+      // An earlier stage can be replayed after a later one lands, but may never overwrite it.
+      const requestId = `device:${report.status}`;
+      if (await tx.repository('lifecycleTransitions').exists({ filter: { lifecycle: updateLifecycle.name, recordId: update.id, requestId } })) return;
+      await this.claim(tx, target);
+      update = await updates(tx).findOne({ filter });
+      if (!update) throw stateConflict();
+      const transition = updateLifecycle.transitions.get(report.status);
+      if (!transition?.from.includes(update.status) || (update.status === 'waiting' && (!update.enabled || target.updateId !== update.id))) {
+        throw agentError('ABORTED', 'HOST_AGENT_RESULT_CONFLICT', 'The update result does not follow the current attempt state.');
+      }
+      await this.runtime.fire(updateLifecycle.name, update.id, report.status, { actor, requestId, transaction: tx, expect: { version: update.lifecycleVersion } });
+      await audit(tx, target.serverId, actor, 'update', report.status, { recordId: update.id, waveId: update.waveId, from: update.status, to: report.status, version: report.version });
+    });
+  }
+
+  async history(page: number, pageSize: number, serverId?: string) {
+    const repo = this.db.repository<Audit>(auditCollection);
+    const filter = serverId === undefined ? undefined : { serverId };
+    const [rows, total] = await Promise.all([repo.findMany({ filter,
+      sort: (sort) => sort.field('id').desc(), offset: (page - 1) * pageSize, limit: pageSize,
+    }), repo.count({ filter })]);
+    return { data: rows.map((row) => ({ ...row, id: String(row.id) })), meta: { page, pageSize, total } };
+  }
+}

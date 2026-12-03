@@ -2,6 +2,7 @@ import type { PermissionWorkspaceSelection } from '@nocobase/app-plugin-authoriz
 
 import { inventory, inventoryKinds, supportsInventoryBatch, type InventoryKind } from '../../../shared/inventory.js';
 import { inventoryActions, inventoryResource, inventoryRoutes } from '../inventory/catalog.js';
+import { hostAgentResourceId } from '../host-agents/model.js';
 
 function title(kind: InventoryKind): string {
   return kind === 'providers' ? 'serviceProviders.title' : `inventory.${kind}.title`;
@@ -46,9 +47,28 @@ export const permissionWorkspaceSelection: PermissionWorkspaceSelection = {
       actionDescriptions: { view: { key: 'inventory.assignees.description' } },
       scopeTitles: { user: { key: 'inventory.assignees.title' } },
     },
+    {
+      type: 'composite',
+      id: hostAgentResourceId,
+      actions: ['bind', 'configure', 'update', 'history'],
+      actionDescriptions: {
+        bind: { key: 'hostAgents.actions.bind.description' },
+        configure: { key: 'hostAgents.actions.configure.description' },
+        update: { key: 'hostAgents.actions.update.description' },
+        history: { key: 'hostAgents.actions.history.description' },
+      },
+      scopeTitles: { [inventory.servers.collection]: { key: 'inventory.servers.title' } },
+    },
   ],
-  pages: Object.fromEntries(inventoryKinds.map((kind) => [inventoryRoutes[kind], {
-    primary: [inventoryResource(kind)],
-    related: [...relatedKinds(kind).map(inventoryResource), ...(kind === 'servers' || kind === 'domains' ? ['infraBook.assignees'] : [])],
-  }])),
+  pages: {
+    ...Object.fromEntries(inventoryKinds.map((kind) => [inventoryRoutes[kind], {
+      primary: [inventoryResource(kind)],
+      related: [
+        ...relatedKinds(kind).map(inventoryResource),
+        ...(kind === 'servers' || kind === 'domains' ? ['infraBook.assignees'] : []),
+        ...(kind === 'servers' ? [hostAgentResourceId] : []),
+      ],
+    }])),
+    hostAgentSettings: { primary: [inventoryResource('servers')], related: [hostAgentResourceId] },
+  },
 };

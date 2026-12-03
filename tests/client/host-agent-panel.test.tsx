@@ -1,0 +1,213 @@
+import { apiClientToken } from '@nocobase/app-client';
+import { AuthenticationProvider, authenticationClientToken } from '@nocobase/app-plugin-authentication/client';
+import { AuthorizationClient, authorizationClientToken } from '@nocobase/app-plugin-authorization/client';
+import { answerApi, renderWithApp } from '@nocobase/app-testing/client';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Route, Routes } from 'react-router';
+import { expect, it } from 'vitest';
+import enUS from '../../client/locales/en-US.js';
+import { AgentPanel } from '../../client/pages/host-agents/panel.js';
+import type { AgentUpdate, HostAgent } from '../../client/pages/host-agents/model.js';
+import HostAgentSettings from '../../client/pages/settings/host-agents/index.js';
+
+const id = 'ab8aacaa-4a5d-4893-8910-bbcae26c590b';
+const otherId = 'ab8aacaa-4a5d-4893-8910-bbcae26c590c';
+const path = `hostAgents/${id}`;
+const lastSeen = '2026-12-02T12:00:00.000Z';
+const inviteExpiresAt = '2099-12-02T12:05:00.000Z';
+const token = 'one-time-e2e-fixture';
+const settings = '/settings/host-agents';
+
+function state(overrides: Partial<HostAgent> = {}): HostAgent {
+  return {
+    serverId: id, state: 'offline', version: '1.0.0', lastSeen, inviteExpiresAt: null, os: 'linux', arch: 'amd64', build: 'standard',
+    config: { revision: 3, intervalSeconds: 30, appliedRevision: 3, effectiveIntervalSeconds: 30 },
+    update: null,
+    capabilities: { bind: false, configure: false, update: false, history: false },
+    ...overrides,
+  };
+}
+
+async function renderAgent({ initial, route = '/detail', serverAccess = true, respond }: {
+  initial: HostAgent;
+  route?: string;
+  serverAccess?: boolean;
+  respond?: (request: Request, read: () => HostAgent, change: (agent: HostAgent) => void) => Response | Promise<Response> | undefined;
+}) {
+  let agent = initial;
+  const requests: string[] = [];
+  await renderWithApp(
+    <AuthenticationProvider>
+      <Routes>
+        <Route path='/detail' element={<AgentPanel serverId={id} />} />
+        <Route path={settings} element={<HostAgentSettings />} />
+      </Routes>
+    </AuthenticationProvider>,
+    {
+      route,
+      namespace: 't-one',
+      namespaces: { 't-one': enUS },
+      fetch: async (request) => {
+        const url = new URL(request.url);
+        requests.push(`${request.method} ${url.pathname}${url.search}`);
+        const response = await respond?.(request, () => agent, (next) => { agent = next; });
+        if (response) return response;
+        return answerApi(({ method, path: target }) => {
+          if (method !== 'GET') return new Response(null, { status: 404 });
+          if (target === 'authorization/permissions') {
+            return { data: { unrestricted: false, permissions: [
+              { resource: { type: 'settings', id: 'infraBook.hostAgents' }, actions: ['read'] },
+              ...(serverAccess ? [
+                { resource: { type: 'page', id: 'infraBook.servers' }, actions: ['access'] },
+                { resource: { type: 'composite', id: 'infraBook.servers' }, actions: ['view'] },
+              ] : []),
+              ...(agent.capabilities.update ? [{ resource: { type: 'composite', id: 'infraBook.hostAgents' }, actions: ['update'] }] : []),
+            ] } };
+          }
+          if (target === path) return { data: agent };
+          if (target === `${path}/history`) return { data: [], meta: { total: 0 } };
+          if (target === `inventory/servers/${id}`) return { data: { id, name: 'Linux A' } };
+          if (target === `inventory/servers/${otherId}`) return new Response(null, { status: 404 });
+          if (url.pathname.endsWith('/inventory/servers')) return { data: [{ id, name: 'Linux A' }, { id: otherId, name: 'Linux B' }], meta: { total: 2 } };
+          if (url.pathname.endsWith('/hostAgents')) return { data: { [id]: agent } };
+          return new Response(null, { status: 404 });
+        })(request);
+      },
+      services: (app) => {
+        app.container.instance(authenticationClientToken, { getSession: async () => ({ data: null }) });
+        app.container.singleton(authorizationClientToken, (resolver) => new AuthorizationClient(resolver.resolve(apiClientToken)));
+      },
+    },
+  );
+  return requests;
+}
+
+it('shows the last known heartbeat without implying a server outage or enabling writes for a viewer', async () => {
+  await renderAgent({ initial: state({ update: { id: 'op', version: '1.1.0', status: 'unknown', updatedAt: lastSeen, enabled: true } }) });
+  const panel = within(await screen.findByRole('region', { name: 'Host Agent' }));
+  expect(panel.getByText('Heartbeat lost')).toBeVisible();
+  expect(panel.getByText('Heartbeats have stopped. This does not mean the server is down.')).toBeVisible();
+  expect(panel.getByText('1.0.0')).toBeVisible();
+  expect(panel.getByText('Result unknown')).toBeVisible();
+  expect(panel.getByText('Last heartbeat received').nextElementSibling?.firstElementChild).toHaveAttribute('datetime', lastSeen);
+  expect(panel.queryByRole('button', { name: 'Revoke access' })).toBeNull();
+  expect(panel.queryByRole('link', { name: 'Manage this Agent' })).toBeNull();
+});
+
+it('scopes the settings list to the visible page in one status request and never loads an inaccessible Agent detail', async () => {
+  const user = userEvent.setup();
+  const requests = await renderAgent({ initial: state(), route: settings });
+  const first = await screen.findByRole('link', { name: 'Linux A' });
+  const second = screen.getByRole('link', { name: 'Linux B' });
+  expect(await within(first.closest('li')!).findByText('Heartbeat lost')).toBeVisible();
+  expect(within(second.closest('li')!).queryByText('Not connected')).toBeNull();
+  expect(requests.filter((request) => request.includes('/hostAgents?')).map((request) => new URLSearchParams(request.split('?')[1]).get('serverIds'))).toEqual([`${id},${otherId}`]);
+  await user.click(second);
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(requests.some((request) => request.endsWith(`/hostAgents/${otherId}`))).toBe(false);
+});
+
+it('does not query inventory or Agent data with a settings grant but without the servers page grant', async () => {
+  const requests = await renderAgent({ initial: state(), route: `${settings}?server=${id}`, serverAccess: false });
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(requests.some((request) => /\/(?:inventory|hostAgents)\//u.test(request))).toBe(false);
+});
+
+it('shows the invitation once without embedding it in the login command and revokes with confirmation', async () => {
+  const user = userEvent.setup();
+  const mutations: { method: string; body: unknown; key: string | null }[] = [];
+  await renderAgent({
+    initial: state({ state: 'unbound', version: null, lastSeen: null, capabilities: { bind: true, configure: false, update: false, history: false } }),
+    respond: async (request, read, change) => {
+      const endpoint = new URL(request.url).pathname;
+      if (request.method !== 'POST' || !endpoint.includes(`/${path}/`)) return;
+      mutations.push({ method: endpoint.split('/').at(-1)!, body: await request.json(), key: request.headers.get('Idempotency-Key') });
+      if (endpoint.endsWith('/invite')) {
+        change({ ...read(), inviteExpiresAt });
+        return Response.json({ data: { token, expiresAt: inviteExpiresAt } });
+      }
+      const revoked = { ...read(), state: 'revoked', inviteExpiresAt: null } as const;
+      change(revoked);
+      return Response.json({ data: revoked });
+    },
+  });
+  await user.click(await screen.findByRole('button', { name: 'Create invitation' }));
+  expect(await screen.findByRole('textbox', { name: 'One-time invitation token' })).toHaveValue(token);
+  expect(screen.getByText(/t-one-agent login --server/)).not.toHaveTextContent(token);
+  await user.click(screen.getByRole('button', { name: 'Hide token' }));
+  expect(screen.queryByDisplayValue(token)).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Revoke access' }));
+  const confirmation = within(await screen.findByRole('alertdialog', { name: 'Revoke this Agent’s access?' }));
+  expect(mutations).toEqual([{ method: 'invite', body: {}, key: null }]);
+  await user.click(confirmation.getByRole('button', { name: 'Revoke access' }));
+  expect(await screen.findByText('Revoked')).toBeVisible();
+  expect(mutations[1]).toEqual({ method: 'revoke', body: {}, key: expect.stringMatching(/^\d{13}\.[0-9a-f-]+$/u) });
+});
+
+it('validates input, sends a cleared override with its revision, and can pause the assigned update', async () => {
+  const user = userEvent.setup();
+  const writes: { endpoint: string; body: unknown; key: string | null }[] = [];
+  await renderAgent({
+    initial: state({ state: 'online', capabilities: { bind: false, configure: true, update: true, history: true } }),
+    route: `${settings}?server=${id}`,
+    respond: async (request, read, change) => {
+      if (request.method !== 'PUT') return;
+      const endpoint = new URL(request.url).pathname.split('/').at(-1)!;
+      const body = await request.json() as { intervalSeconds: number | null; version: string | null };
+      writes.push({ endpoint, body, key: request.headers.get('Idempotency-Key') });
+      const old = read();
+      if (endpoint === 'config') change({ ...old, config: { ...old.config, revision: 4, intervalSeconds: body.intervalSeconds } });
+      else {
+        const update: AgentUpdate = { id: 'op', version: body.version ?? '1.2.3', status: body.version ? 'waiting' : 'paused', updatedAt: lastSeen, enabled: body.version !== null };
+        change({ ...old, update });
+      }
+      return Response.json({ data: read() });
+    },
+  });
+  const interval = await screen.findByRole('textbox', { name: 'Heartbeat interval override (seconds)' });
+  await user.clear(interval);
+  await user.type(interval, '4');
+  expect(screen.getByRole('button', { name: 'Save heartbeat configuration' })).toBeDisabled();
+  expect(writes).toEqual([]);
+  await user.clear(interval);
+  await user.click(screen.getByRole('button', { name: 'Save heartbeat configuration' }));
+  expect(await screen.findByText('The Agent has not confirmed the saved revision.')).toBeVisible();
+  expect(await screen.findByText('No Agent activity has been recorded for this server.')).toBeVisible();
+  const version = screen.getByRole('textbox', { name: 'Target version' });
+  await user.type(version, '1.2.3-beta.1');
+  expect(screen.getByRole('button', { name: 'Set target version' })).toBeDisabled();
+  await user.clear(version);
+  await user.type(version, '1.2.3');
+  await user.click(screen.getByRole('button', { name: 'Set target version' }));
+  await user.click(await screen.findByRole('button', { name: 'Pause updates' }));
+  await waitFor(() => expect(screen.getByText('Paused')).toBeVisible());
+  expect(writes).toEqual([
+    { endpoint: 'config', body: { intervalSeconds: null, expectedRevision: 3 }, key: expect.any(String) },
+    { endpoint: 'update', body: { version: '1.2.3' }, key: expect.any(String) },
+    { endpoint: 'update', body: { version: null }, key: expect.any(String) },
+  ]);
+  expect(new Set(writes.map(({ key }) => key)).size).toBe(3);
+});
+
+it('submits an update wave only for selected, scoped servers and shows the wave receipt instead of claiming success', async () => {
+  const user = userEvent.setup();
+  const writes: unknown[] = [];
+  await renderAgent({
+    initial: state({ canUpdate: true, capabilities: { bind: false, configure: false, update: true, history: false } }),
+    route: settings,
+    respond: async (request) => {
+      if (request.method !== 'POST' || !new URL(request.url).pathname.endsWith('/hostAgents/updateWaves')) return;
+      writes.push({ body: await request.json(), key: request.headers.get('Idempotency-Key') });
+      return Response.json({ data: { waveId: 'wave-test-1', serverIds: [id] } });
+    },
+  });
+  const include = await screen.findByRole('checkbox', { name: 'Include Linux A in the update wave' });
+  expect(screen.queryByRole('checkbox', { name: 'Include Linux B in the update wave' })).toBeNull();
+  await user.click(include);
+  await user.type(screen.getByRole('textbox', { name: 'Target version' }), '1.2.3');
+  await user.click(screen.getByRole('button', { name: 'Set target for selected servers' }));
+  expect(await screen.findByText('Wave wave-test-1 was recorded. Servers selected: 1. Check the result on each server.')).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: 'Include Linux A in the update wave' })).not.toBeChecked();
+  expect(writes).toEqual([{ body: { serverIds: [id], version: '1.2.3' }, key: expect.stringMatching(/^\d{13}\.[0-9a-f-]+$/u) }]);
+});

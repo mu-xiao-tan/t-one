@@ -1,0 +1,77 @@
+name: 主机 Agent
+
+on:
+  pull_request:
+    paths:
+      - 'agent/**'
+      - '.github/workflows/host-agent.yml'
+  push:
+    tags:
+      - 'agent-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+      - name: 测试客户端
+        run: go test ./...
+      - name: 构建 Linux amd64
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -trimpath -o /tmp/t-one-agent ./cmd/t-one-agent
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    environment: agent-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+      - name: 核对标签与主线来源
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^agent-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+      - name: 构建并签名发布资产
+        env:
+          TAG: ${{ github.ref_name }}
+          SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY_PEM }}
+          PUBLIC_KEY: ${{ vars.AGENT_SIGNING_PUBLIC_KEY_BASE64 }}
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        working-directory: agent
+        run: bash ./release-linux.sh "$TAG" "$RUNNER_TEMP/agent-release"
+      - name: 上传资产并发布
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          if [[ "$TAG" == *-rc.* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" --verify-tag --latest=false --title "T-One Agent ${TAG#agent-v}" --generate-notes "${prerelease[@]}" "$RUNNER_TEMP"/agent-release/*

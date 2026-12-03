@@ -1,0 +1,368 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+const daemonUnit = "t-one-agent.service"
+const timerUnit = "t-one-agent-update.timer"
+const updateUnit = "t-one-agent-update.service"
+
+func executable(p paths) string { return filepath.Join(p.root, "current", "t-one-agent") }
+
+func command(ctx context.Context, name string, args ...string) (string, error) {
+	// 不依赖调用者传入的 PATH 来选择特权工具。
+	path := filepath.Join("/usr/bin", name)
+	if name == "useradd" {
+		path = "/usr/sbin/useradd"
+	}
+	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
+	if err != nil {
+		return strings.TrimSpace(string(out)), fmt.Errorf("%s 失败：%w：%s", name, err, strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func serviceValue(ctx context.Context, field string) (string, error) {
+	return command(ctx, "systemctl", "show", daemonUnit, "--property", field, "--value")
+}
+
+func activeService(ctx context.Context) (bool, error) {
+	value, err := serviceValue(ctx, "ActiveState")
+	if err != nil {
+		return false, err
+	}
+	switch value {
+	case "active":
+		return true, nil
+	case "inactive", "failed":
+		return false, nil
+	default:
+		return false, fmt.Errorf("服务状态尚未稳定：%s", value)
+	}
+}
+
+func (app application) service(ctx context.Context, args []string) error {
+	if len(args) != 1 {
+		return errors.New("用法：t-one-agent service install|uninstall|start|stop|restart|status")
+	}
+	if args[0] == "status" {
+		value, err := command(ctx, "systemctl", "show", daemonUnit, "--property=LoadState,ActiveState,SubState,UnitFileState,MainPID,User")
+		if value != "" {
+			fmt.Fprintln(app.out, value)
+		}
+		if err != nil {
+			return err
+		}
+		if strings.Contains(value, "LoadState=not-found") {
+			return errors.New("服务尚未安装")
+		}
+		return nil
+	}
+	if err := adminRequired(); err != nil {
+		return err
+	}
+	switch args[0] {
+	case "install":
+		return app.install(ctx)
+	case "uninstall":
+		return app.uninstall(ctx)
+	case "start", "restart":
+		return app.startInstalled(ctx, args[0])
+	case "stop":
+		if _, err := command(ctx, "systemctl", "stop", daemonUnit); err != nil {
+			return err
+		}
+		if active, err := activeService(ctx); err != nil {
+			return err
+		} else if active {
+			return errors.New("服务仍在运行")
+		}
+		fmt.Fprintln(app.out, "服务已停止")
+		return nil
+	default:
+		return errors.New("未知 service 子命令，请运行 t-one-agent help")
+	}
+}
+
+func (app application) install(ctx context.Context) error {
+	if _, err := app.paths.loadIdentity(); err != nil {
+		return err
+	}
+	if _, err := app.paths.loadLocal(); err != nil {
+		return err
+	}
+	if err := app.ensureAccount(ctx); err != nil {
+		return err
+	}
+	if err := app.installExecutable(); err != nil {
+		return err
+	}
+	for _, name := range []string{daemonUnit, updateUnit, timerUnit} {
+		if err := writeUnit(filepath.Join(app.paths.units, name), app.unit(name)); err != nil {
+			return err
+		}
+	}
+	if _, err := command(ctx, "systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	if _, err := command(ctx, "systemctl", "enable", "--now", daemonUnit, timerUnit); err != nil {
+		return err
+	}
+	if _, err := command(ctx, "systemctl", "is-enabled", daemonUnit, timerUnit); err != nil {
+		return err
+	}
+	if _, err := command(ctx, "systemctl", "is-active", daemonUnit, timerUnit); err != nil {
+		return err
+	}
+	if active, err := activeService(ctx); err != nil {
+		return err
+	} else if !active {
+		return errors.New("安装已执行，但未确认服务在运行")
+	}
+	fmt.Fprintln(app.out, "服务已运行，已设置开机启动和自动检查更新。")
+	return nil
+}
+
+func (app application) ensureAccount(ctx context.Context) error {
+	if _, err := user.Lookup(serviceAccount); err != nil {
+		var absent user.UnknownUserError
+		if !errors.As(err, &absent) {
+			return err
+		}
+		if _, err = command(ctx, "useradd", "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", serviceAccount); err != nil {
+			return err
+		}
+	}
+	u, err := user.Lookup(serviceAccount)
+	if err != nil {
+		return err
+	}
+	if u.Uid == "0" || u.Gid == "0" || u.Username != serviceAccount {
+		return errors.New("Agent 必须使用专用非 root 服务账号")
+	}
+	gid, err := configureDir(app.paths.settings)
+	if err != nil {
+		return err
+	}
+	if strconv.Itoa(gid) != u.Gid {
+		return errors.New("Agent 专用账号与配置目录服务组不一致")
+	}
+	for _, name := range []string{app.paths.identity(), app.paths.local()} {
+		file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		err = file.Chown(0, gid)
+		if err == nil {
+			err = file.Chmod(0640)
+		}
+		file.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (app application) installExecutable() error {
+	if app.version == "" || strings.ContainsAny(app.version, "/\\ \t\r\n") || app.version == "." || app.version == ".." {
+		return errors.New("构建版本无效")
+	}
+	if err := os.MkdirAll(app.paths.root, 0755); err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	updater := filepath.Join(app.paths.root, "t-one-agent-updater")
+	if _, err := os.Lstat(updater); errors.Is(err, os.ErrNotExist) {
+		// 恢复入口独立于 current，候选程序不能启动时仍可回退。
+		if err := copyExecutable(self, updater); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	current := filepath.Join(app.paths.root, "current")
+	if _, err := os.Readlink(current); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	target := filepath.Join("versions", app.version)
+	dir := filepath.Join(app.paths.root, target)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	if err := copyExecutable(self, filepath.Join(dir, "t-one-agent")); err != nil {
+		return err
+	}
+	return os.Symlink(target, current)
+}
+
+func copyExecutable(source, dest string) error {
+	from, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	file, err := os.CreateTemp(filepath.Dir(dest), ".install-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if _, err := io.Copy(file, from); err != nil {
+		return err
+	}
+	if err := file.Chmod(0755); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), dest)
+}
+
+func writeUnit(path, body string) error {
+	if old, err := os.ReadFile(path); err == nil {
+		if !strings.HasPrefix(string(old), "# Managed by t-one-agent\n") {
+			return errors.New("拒绝覆盖非 T-One Agent 管理的服务单元")
+		}
+		if string(old) == body {
+			return nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".t-one-agent-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if err := file.Chmod(0644); err != nil {
+		return err
+	}
+	if _, err := file.WriteString(body); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func (app application) unit(name string) string {
+	const managed = "# Managed by t-one-agent\n"
+	bin := executable(app.paths)
+	switch name {
+	case daemonUnit:
+		return managed + fmt.Sprintf(`[Unit]
+Description=T-One host agent
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=30
+ExecStart=%s run
+User=%s
+Group=%s
+RuntimeDirectory=t-one-agent
+RuntimeDirectoryMode=0750
+StateDirectory=t-one-agent
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+`, bin, serviceAccount, serviceAccount)
+	case updateUnit:
+		return managed + fmt.Sprintf(`[Unit]
+Description=T-One Agent signed update
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%s _auto-update
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=5min
+`, filepath.Join(app.paths.root, "t-one-agent-updater"))
+	case timerUnit:
+		return managed + `[Unit]
+Description=Check assigned T-One Agent update
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+RandomizedDelaySec=10s
+Unit=t-one-agent-update.service
+
+[Install]
+WantedBy=timers.target
+`
+	}
+	panic("unknown agent unit")
+}
+
+func (app application) uninstall(ctx context.Context) error {
+	for _, name := range []string{timerUnit, updateUnit, daemonUnit} {
+		file := filepath.Join(app.paths.units, name)
+		data, err := os.ReadFile(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(string(data), "# Managed by t-one-agent\n") {
+			return errors.New("拒绝卸载非 T-One Agent 管理的服务单元")
+		}
+		args := []string{"stop", name}
+		if name == daemonUnit || name == timerUnit {
+			args = []string{"disable", "--now", name}
+		}
+		if _, err := command(ctx, "systemctl", args...); err != nil {
+			return err
+		}
+		if err := os.Remove(file); err != nil {
+			return err
+		}
+	}
+	if _, err := command(ctx, "systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	fmt.Fprintln(app.out, "系统服务已卸载，本机配置和设备身份保留。")
+	return nil
+}

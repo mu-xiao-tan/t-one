@@ -1,0 +1,240 @@
+import { randomUUID } from 'node:crypto';
+import { DEFAULT_ADMIN_CREDENTIALS, signIn, type TestSession } from '@nocobase/app-plugin-authentication/testing';
+import { authorizationToken } from '@nocobase/app-plugin-authorization/server';
+import { selection } from '@nocobase/authorization/core';
+import { createAppTest } from '@nocobase/app-testing/server';
+import { databaseManagerToken } from '@nocobase/db';
+import { expect } from 'vitest';
+import { z } from 'zod';
+import { createStandaloneServer } from '../../server/standalone.js';
+
+const test = createAppTest({
+  createServer: createStandaloneServer,
+  connections: ['main'],
+  config: { app: { publicOrigin: 'http://localhost' }, auth: { secret: 'isolated-host-agent-integration-secret' } },
+});
+const credentials = z.object({ credential: z.string().regex(/^tad_[A-Za-z0-9_-]{43}$/) });
+const invitations = z.object({ token: z.string().regex(/^tai_[A-Za-z0-9_-]{43}$/), expiresAt: z.iso.datetime() });
+const browserRequest = (body: unknown, method = 'POST') => ({
+  method, headers: { origin: 'http://localhost', 'content-type': 'application/json', 'Idempotency-Key': `${Date.now()}.${randomUUID()}` },
+  body: JSON.stringify(body),
+});
+const deviceRequest = (body?: unknown, credential?: string) => ({
+  method: 'POST', headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(credential ? { Authorization: `Bearer ${credential}` } : {}) },
+  ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+});
+const ping = (appliedRevision = 0, intervalSeconds = 30, version = '1.0.0') => ({ appliedRevision, intervalSeconds, version, os: 'linux', arch: 'amd64', build: 'standard' });
+const path = (id: string) => `/hostAgents/${id}`;
+
+async function createServer(session: TestSession, name: string) {
+  const response = await session.fetch('/inventory/servers', browserRequest({ values: { name } }));
+  expect(response.status).toBe(201);
+  return z.object({ data: z.object({ id: z.string() }) }).parse(await response.json()).data.id;
+}
+
+async function createInvite(session: TestSession, id: string) {
+  const response = await session.fetch(`${path(id)}/invite`, browserRequest({}));
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  return z.object({ data: invitations }).parse(await response.json()).data;
+}
+
+async function enroll(send: (path: string, init: RequestInit) => Promise<Response>, token: string) {
+  const response = await send('/hostAgents/v1/enroll', deviceRequest({ token }));
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  return z.object({ data: credentials }).parse(await response.json()).data.credential;
+}
+
+async function reason(response: Response, status: number, expected: string) {
+  expect(response.status).toBe(status);
+  expect(await response.json()).toMatchObject({ error: { reason: expected } });
+}
+
+const history = z.object({ data: z.array(z.object({ kind: z.string(), action: z.string(), serverId: z.string(), recordId: z.string().nullable() })), meta: z.object({ total: z.number() }) });
+
+test('enrolls at most once, invalidates replaced, expired and revoked invitations, and blocks removal while bound', async ({ app, testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const a = await createServer(admin, 'Enrollment A');
+  const b = await createServer(admin, 'Enrollment B');
+  const initial = await admin.fetch(path(a));
+  expect(await initial.json()).toMatchObject({ data: { state: 'unbound', lastSeen: null } });
+  const old = await createInvite(admin, a);
+  const replacement = await createInvite(admin, a);
+  expect(replacement.token).not.toBe(old.token);
+  await reason(await request('/hostAgents/v1/enroll', deviceRequest({ token: old.token })), 401, 'HOST_AGENT_INVALID_INVITE');
+
+  const submissions = await Promise.all([1, 2].map(() => request('/hostAgents/v1/enroll', deviceRequest({ token: replacement.token }))));
+  expect(submissions.map(({ status }) => status).sort()).toEqual([200, 401]);
+  const winner = submissions.find(({ status }) => status === 200);
+  if (!winner) throw new Error('No successful enrollment');
+  const credential = z.object({ data: credentials }).parse(await winner.json()).data.credential;
+  await reason(await request('/hostAgents/v1/enroll', deviceRequest({ token: replacement.token })), 401, 'HOST_AGENT_INVALID_INVITE');
+  const pending = await admin.fetch(path(a));
+  expect(await pending.json()).toMatchObject({ data: { state: 'pending', inviteExpiresAt: null, version: null, lastSeen: null } });
+  await reason(await admin.fetch(`${path(a)}/invite`, browserRequest({})), 400, 'HOST_AGENT_ALREADY_BOUND');
+  await reason(await admin.fetch(`/inventory/servers/${a}/remove`, browserRequest({})), 400, 'HOST_AGENT_REVOKE_REQUIRED');
+
+  const expired = await createInvite(admin, b);
+  // Force a database date into the past without shifting session or receipt expiry clocks.
+  await app.container.resolve(databaseManagerToken).repository('infraHostAgentBindings').updateMany({
+    filter: { serverId: b, status: 'invited' }, values: { inviteExpiresAt: '2000-01-01T00:00:00.000Z' },
+  });
+  await reason(await request('/hostAgents/v1/enroll', deviceRequest({ token: expired.token })), 401, 'HOST_AGENT_INVALID_INVITE');
+  const inviteB = await createInvite(admin, b);
+  const credentialB = await enroll(request, inviteB.token);
+  expect((await request('/hostAgents/v1/heartbeat', deviceRequest(ping(), credentialB))).status).toBe(200);
+  expect((await request('/hostAgents/v1/heartbeat', deviceRequest(ping(), credential))).status).toBe(200);
+  const revoke = browserRequest({});
+  expect(await (await admin.fetch(`${path(a)}/revoke`, revoke)).json()).toMatchObject({ data: { state: 'revoked', version: '1.0.0' } });
+  const replay = await admin.fetch(`${path(a)}/revoke`, revoke);
+  expect(replay.headers.get('Idempotency-Replayed')).toBe('true');
+  expect((await replay.json()).data.state).toBe('revoked');
+  await reason(await request('/hostAgents/v1/heartbeat', deviceRequest(ping(), credential)), 401, 'HOST_AGENT_INVALID_CREDENTIAL');
+  await reason(await request('/hostAgents/v1/policy', deviceRequest(undefined, credential)), 401, 'HOST_AGENT_INVALID_CREDENTIAL');
+  expect((await request('/hostAgents/v1/policy', deviceRequest(undefined, credentialB))).status).toBe(200);
+  const audit = await admin.fetch(`${path(a)}/history`);
+  const text = await audit.text();
+  expect(text).not.toContain(credential);
+  expect(text).not.toContain(replacement.token);
+  expect(history.parse(JSON.parse(text)).data.map(({ action }) => action)).toEqual(['revoke', 'enroll', 'invite', 'replaceInvite', 'invite']);
+  expect((await admin.fetch(`/inventory/servers/${a}/remove`, browserRequest({}))).status).toBe(200);
+  const definitions = await admin.fetch('/hostAgentWorkflows/definitions');
+  expect(await definitions.json()).toMatchObject({ data: expect.arrayContaining([
+    { description: expect.objectContaining({ key: 'hostAgentBinding', initial: 'invited' }), parameters: {}, diagram: expect.any(String) },
+    { description: expect.objectContaining({ key: 'hostAgentUpdate', initial: 'waiting' }), parameters: {}, diagram: expect.any(String) },
+  ]) });
+  expect(await (await admin.fetch('/hostAgentWorkflows/executions?pageSize=1')).json()).toMatchObject({ data: expect.any(Array), meta: { page: 1, pageSize: 1, total: 9 } });
+});
+
+test('uses both ordinary inventory scope and each management scope; device credentials cannot access the browser API', async ({ app, testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const a = await createServer(admin, 'Scoped server A');
+  const b = await createServer(admin, 'Scoped server B');
+  const c = await createServer(admin, 'Scoped server C');
+  const authz = app.container.resolve(authorizationToken);
+  await authz.permissionSets.create({ key: 'host-agent-scoped', grants: [
+    { resource: { type: 'page', id: 'infraBook.servers' }, actions: [{ action: 'access' }] },
+    { resource: { type: 'composite', id: 'infraBook.servers' }, actions: [{ action: 'view', policy: { type: 'composite', scopes: { servers: selection.records([a, b]) } } }] },
+    { resource: { type: 'composite', id: 'infraBook.hostAgents' }, actions: [{ action: 'bind', policy: { type: 'composite', scopes: { servers: selection.records([a, c]) } } }] },
+  ] });
+  const userSecret = randomUUID();
+  for (const [username, set] of [['t_one_host_scoped', 'host-agent-scoped'], ['t_one_host_member', 'member']]) {
+    expect((await admin.fetch('/users', browserRequest({ username, name: username, email: `${username}@example.test`, password: userSecret, roleScopes: { app: [set] } }))).status).toBe(201);
+  }
+  const ordinary = await signIn(testApp, { username: 't_one_host_scoped', password: userSecret });
+  const member = await signIn(testApp, { username: 't_one_host_member', password: userSecret });
+  expect((await request(path(a))).status).toBe(401);
+  expect((await member.fetch(path(a))).status).toBe(403);
+  expect((await ordinary.fetch(path(c))).status).toBe(404);
+  expect((await ordinary.fetch(`${path(c)}/invite`, browserRequest({}))).status).toBe(404);
+  expect((await ordinary.fetch(`${path(b)}/invite`, browserRequest({}))).status).toBe(403);
+  expect(await (await ordinary.fetch(path(a))).json()).toMatchObject({ data: { capabilities: { bind: true, configure: false, update: false, history: false } } });
+  expect(await (await ordinary.fetch(path(b))).json()).toMatchObject({ data: { capabilities: { bind: false, configure: false, update: false, history: false } } });
+  for (const [suffix, method] of [['config', 'PUT'], ['update', 'PUT'], ['history', 'GET']]) {
+    const result = await ordinary.fetch(`${path(a)}/${suffix}`, method === 'GET' ? undefined : browserRequest({}, method));
+    expect(result.status).toBe(403);
+  }
+  const credential = await enroll(request, (await createInvite(ordinary, a)).token);
+  expect((await request('/hostAgents/v1/heartbeat', deviceRequest(ping(), credential))).status).toBe(200);
+  const list = await ordinary.fetch(`/hostAgents?serverIds=${a},${b},${c}`);
+  expect(await list.json()).toEqual({ data: {
+    [a]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false },
+    [b]: { state: 'unbound', version: null, lastSeen: null, canUpdate: false },
+  } });
+  expect((await request(path(a), { headers: { Authorization: `Bearer ${credential}` } })).status).toBe(401);
+  expect((await request(`/inventory/servers/${a}`, { headers: { Authorization: `Bearer ${credential}` } })).status).toBe(401);
+  expect((await ordinary.fetch('/hostAgentWorkflows/executions')).status).toBe(403);
+  expect((await admin.fetch('/hostAgents/v1/policy', deviceRequest())).status).toBe(401);
+});
+
+test('reports acknowledged config separately, uses confirmed liveness interval, and rejects out-of-range or stale changes', async ({ app, testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Agent configuration');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const beat = (body: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest(body, credential));
+  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null } });
+  const put = (body: unknown) => admin.fetch(`${path(id)}/config`, browserRequest(body, 'PUT'));
+  expect((await put({ intervalSeconds: 4, expectedRevision: 0 })).status).toBe(400);
+  expect((await put({ intervalSeconds: 3601, expectedRevision: 0 })).status).toBe(400);
+  expect((await put({ intervalSeconds: 5, expectedRevision: 0, url: 'https://other.example' })).status).toBe(400);
+  expect(await (await put({ intervalSeconds: 5, expectedRevision: 0 })).json()).toMatchObject({ data: { config: { revision: 1, intervalSeconds: 5, appliedRevision: 0, effectiveIntervalSeconds: 30 } } });
+  await reason(await put({ intervalSeconds: 10, expectedRevision: 0 }), 409, 'HOST_AGENT_CONFIG_CHANGED');
+  const bindings = app.container.resolve(databaseManagerToken).repository('infraHostAgentBindings');
+  const age20Seconds = () => bindings.updateMany({ filter: { serverId: id, status: 'active' }, values: { lastSeen: new Date(Date.now() - 20_000).toISOString() } });
+  await age20Seconds();
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online' } });
+  await reason(await beat(ping(1, 30)), 400, 'HOST_AGENT_INVALID_ACK');
+  await reason(await beat(ping(2, 5)), 400, 'HOST_AGENT_INVALID_ACK');
+  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null } });
+  await age20Seconds();
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
+  expect((await beat(ping(0, 30, '0.9.0'))).status).toBe(200);
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
+  expect(await (await put({ intervalSeconds: null, expectedRevision: 1 })).json()).toMatchObject({ data: { config: { revision: 2, intervalSeconds: null, appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
+  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null } });
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online', config: { revision: 2, appliedRevision: 2, effectiveIntervalSeconds: 45 } } });
+});
+
+test('scopes update offers and results to the selected device, records replay once, and does not confuse policy reads with heartbeats', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const a = await createServer(admin, 'Wave A');
+  const b = await createServer(admin, 'Wave B');
+  const credA = await enroll(request, (await createInvite(admin, a)).token);
+  const credB = await enroll(request, (await createInvite(admin, b)).token);
+  const plan = (version: string | null) => admin.fetch(`${path(a)}/update`, browserRequest({ version }, 'PUT'));
+  expect((await plan('2.0.0-rc.1')).status).toBe(400);
+  expect((await plan('https://other.example')).status).toBe(400);
+  expect((await (await plan('2.0.0')).json()).data.update).toMatchObject({ version: '2.0.0', status: 'waiting', enabled: true });
+  const getPolicy = (credential: string) => request('/hostAgents/v1/policy', deviceRequest(undefined, credential));
+  const response = await getPolicy(credA);
+  expect(response.status).toBe(200);
+  const offer = z.object({ data: z.object({ update: z.object({ id: z.string(), version: z.literal('2.0.0') }) }) }).parse(await response.json()).data.update;
+  expect(await (await getPolicy(credB)).json()).toEqual({ data: { update: null } });
+  expect(await (await admin.fetch(path(a))).json()).toMatchObject({ data: { state: 'pending', lastSeen: null } });
+  const result = (credential: string, status: string, version = offer.version) => request('/hostAgents/v1/updateResult', deviceRequest({ ...offer, version, status, message: 'Untrusted device message' }, credential));
+  await reason(await result(credB, 'updating'), 404, 'HOST_AGENT_UPDATE_NOT_FOUND');
+  await reason(await result(credA, 'updating', '2.0.1'), 404, 'HOST_AGENT_UPDATE_NOT_FOUND');
+  expect(await (await result(credA, 'updating')).json()).toEqual({ data: { ok: true } });
+  expect(await (await plan(null)).json()).toMatchObject({ data: { update: { id: offer.id, status: 'updating', enabled: false } } });
+  expect(await (await getPolicy(credA)).json()).toEqual({ data: { update: null } });
+  for (const stage of ['pendingStart', 'succeeded', 'succeeded', 'updating']) {
+    expect(await (await result(credA, stage)).json()).toEqual({ data: { ok: true } });
+  }
+  await reason(await result(credA, 'rolledBack'), 409, 'HOST_AGENT_RESULT_CONFLICT');
+  expect(await (await admin.fetch(path(a))).json()).toMatchObject({ data: { update: { id: offer.id, status: 'unknown', enabled: false, message: null } } });
+  expect((await request('/hostAgents/v1/heartbeat', deviceRequest(ping(0, 30, '2.0.0'), credA))).status).toBe(200);
+  expect(await (await admin.fetch(path(a))).json()).toMatchObject({ data: { update: { id: offer.id, status: 'succeeded', enabled: false } } });
+  const events = await (await admin.fetch(`${path(a)}/history`)).text();
+  expect(events).not.toContain('Untrusted device message');
+  expect(history.parse(JSON.parse(events)).data.filter(({ kind }) => kind === 'update').map(({ action }) => action)).toEqual(['succeeded', 'pendingStart', 'pause', 'updating', 'assign']);
+  expect((await request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), extra: 'x'.repeat(5_000) }, credA))).status).toBe(413);
+});
+
+test('applies a selected update wave atomically and preserves its first receipt', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const a = await createServer(admin, 'Update wave A');
+  const b = await createServer(admin, 'Update wave B');
+  const invalid = await createServer(admin, 'Unbound wave member');
+  const send = (init: RequestInit) => admin.fetch('/hostAgents/updateWaves', init);
+  const credentialA = await enroll(request, (await createInvite(admin, a)).token);
+  const credentialB = await enroll(request, (await createInvite(admin, b)).token);
+  const read = (credential: string) => request('/hostAgents/v1/policy', deviceRequest(undefined, credential));
+  await reason(await send(browserRequest({ serverIds: [a, b, invalid], version: '2.4.0' })), 400, 'HOST_AGENT_ACTIVE_REQUIRED');
+  expect(await (await read(credentialA)).json()).toEqual({ data: { update: null } });
+  expect(await (await read(credentialB)).json()).toEqual({ data: { update: null } });
+  const operation = browserRequest({ serverIds: [b, a], version: '2.4.0' });
+  const first = await send(operation);
+  expect(first.status).toBe(200);
+  const wave = z.object({ data: z.object({ waveId: z.string(), serverIds: z.array(z.string()) }) }).parse(await first.json()).data;
+  expect(wave.serverIds).toEqual([a, b].sort());
+  const replay = await send(operation);
+  expect(replay.headers.get('Idempotency-Replayed')).toBe('true');
+  expect(await replay.json()).toEqual({ data: wave });
+  const policy = z.object({ data: z.object({ update: z.object({ id: z.string(), version: z.literal('2.4.0') }) }) });
+  const offerA = policy.parse(await (await read(credentialA)).json()).data.update;
+  const offerB = policy.parse(await (await read(credentialB)).json()).data.update;
+  expect(offerA.id).not.toBe(offerB.id);
+  expect(await (await admin.fetch(path(a))).json()).toMatchObject({ data: { update: { id: offerA.id, waveId: wave.waveId } } });
+  expect(await (await admin.fetch(path(b))).json()).toMatchObject({ data: { update: { id: offerB.id, waveId: wave.waveId } } });
+});
