@@ -67,11 +67,11 @@ jobs:
           GOARCH: amd64
         working-directory: agent
         run: bash ./release-linux.sh "$TAG" "$RUNNER_TEMP/agent-release"
-      - name: 上传资产并发布
+      - name: 上传发布资产并保留稳定版草稿
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          prerelease=()
-          if [[ "$TAG" == *-rc.* ]]; then prerelease=(--prerelease); fi
-          gh release create "$TAG" --verify-tag --latest=false --title "T-One Agent ${TAG#agent-v}" --generate-notes "${prerelease[@]}" "$RUNNER_TEMP"/agent-release/*
+          release_mode=(--draft)
+          if [[ "$TAG" == *-rc.* ]]; then release_mode=(--prerelease); fi
+          gh release create "$TAG" --verify-tag --latest=false --title "T-One Agent ${TAG#agent-v}" --generate-notes "${release_mode[@]}" "$RUNNER_TEMP"/agent-release/*
