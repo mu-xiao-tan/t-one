@@ -85,6 +85,13 @@ Agent 与 T-One 应用独立发布。仅在后文平台矩阵验收后声明发�
 
 1. 从 [T-One Releases](https://github.com/mu-xiao-tan/t-one/releases) 取得同一个 `agent-v*` 发布的压缩包、签名清单及签名。使用发行方独立公布的 Ed25519 公钥（DER SPKI）和清单内的包摘要核对资产后解压。不把 Release 中与包一同下载的校验文件当成独立信任来源。
 
+   当前发布公钥为 Ed25519 DER SPKI。用下列值生成 `agent-release-public.der`，不要从待验证的发布包取公钥：
+
+   ```bash
+   printf '%s\n' 'MCowBQYDK2VwAyEAFVulCl3ojCJBtahWMtxC4UMuqAg84IAirLiKmbYLxoA=' | base64 -d > agent-release-public.der
+   printf '%s  %s\n' '56f966e54f59585ddbbea18f00ea58776bb82bf780125c685615202ed99bcffc' agent-release-public.der | sha256sum -c -
+   ```
+
    ```bash
    profile=t-one-agent-linux-amd64-standard
    openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey agent-release-public.der \
@@ -121,7 +128,9 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 - 本机证据：Linux Go 竞态测试；独立 OpenSSL 验签、资产摘要与 RC 二进制 CLI；前后端类型检查、SQLite 迁移回滚、设备接入和权限测试。两条台账分别接入真实客户端：A 停止上报后失联，B 保持在线；A 恢复后显示新上报的版本，撤销 A 后其凭据返回 401，B 仍返回 200。后台覆盖为 7 秒并收到生效回执，清除后恢复本机 5 秒。签名、切换和回退的 Go 测试不等同于 systemd 实机验收。
 - 在隔离实例的真实设置页面只选中 B 下发一个更新批次：页面确认已记录 1 台设备，详情仍显示「等待更新」，没有将分配当成安装成功。
 - 新机器须用 Debian 12/13、CentOS Stream 9/10 amd64 干净环境逐项执行 A02–A11：尤其是专用用户与文件所有权、重复安装、服务启停和主机重启自启、定时触发的真实换版、已停止服务的待启动验证、新版拉起失败后的回退及卸载。不得把本机命名空间代替发行版实测。
-- A12/A13 尚未放行：在受保护 GitHub 环境配置签名后，走 RC 发布并匿名下载验签；提供本分支实例的远程 HTTPS 入口，验收页面与 `/api/healthz`。现有远程入口未连接此工作树，接线台需有权账号切换并核对。未创建稳定标签、未部署生产。
+- **A12 通过**：[GitHub Actions](https://github.com/mu-xiao-tan/t-one/actions/runs/47037889061) 从主线 `4509b136bf49` 构建并发布了 [0.1.0-rc.1](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.0-rc.1)。使用独立公钥验证匿名下载产物的签名、大小和摘要；[PR 留有验签记录](https://github.com/mu-xiao-tan/t-one/pull/3#issuecomment-7368232404)。
+- **A13 未放行**：[隔离预览](https://infra-book.woodcoal.cn/) 的实际服务器详情与 `/api/healthz` 已验证。干净 Debian 13.8 amd64 虚拟机用 GitHub RC 完成 HTTPS 接入、systemd 安装和重复安装，页面显示在线及 RC 版本；后台心跳间隔 5→7→5 秒得到设备确认。卸载后服务和定时器不再加载，配置及身份摘要不变。临时绑定已撤销。
+- [四个 Linux 目标的更新和回退实测](https://github.com/mu-xiao-tan/t-one/pull/3#issuecomment-7367677550) 使用回环源和独立测试键，不能视为 GitHub 产物换版通过。GitHub RC 按设计不能作为稳定更新目标；对隔离设备下发尚未发布的 `0.1.0` 时，定时器访问 GitHub API 返回 HTTP 403（该出口的匿名配额为零），后台显示更新失败，服务 PID 和版本未变。正式源更新与回退尚未在确认矩阵通过，未创建稳定标签、未部署生产。
 
 ## 证据记录与最终放行
 
