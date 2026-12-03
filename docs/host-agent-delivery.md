@@ -129,8 +129,10 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 - 在隔离实例的真实设置页面只选中 B 下发一个更新批次：页面确认已记录 1 台设备，详情仍显示「等待更新」，没有将分配当成安装成功。
 - 新机器须用 Debian 12/13、CentOS Stream 9/10 amd64 干净环境逐项执行 A02–A11：尤其是专用用户与文件所有权、重复安装、服务启停和主机重启自启、定时触发的真实换版、已停止服务的待启动验证、新版拉起失败后的回退及卸载。不得把本机命名空间代替发行版实测。
 - **A12 通过**：[GitHub Actions](https://github.com/mu-xiao-tan/t-one/actions/runs/47037889061) 从主线 `4509b136bf49` 构建并发布了 [0.1.0-rc.1](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.0-rc.1)。使用独立公钥验证匿名下载产物的签名、大小和摘要；[PR 留有验签记录](https://github.com/mu-xiao-tan/t-one/pull/3#issuecomment-7368232404)。
-- **A13 未放行**：[隔离预览](https://infra-book.woodcoal.cn/) 的实际服务器详情与 `/api/healthz` 已验证。干净 Debian 13.8 amd64 虚拟机用 GitHub RC 完成 HTTPS 接入、systemd 安装和重复安装，页面显示在线及 RC 版本；后台心跳间隔 5→7→5 秒得到设备确认。卸载后服务和定时器不再加载，配置及身份摘要不变。临时绑定已撤销。
-- [四个 Linux 目标的更新和回退实测](https://github.com/mu-xiao-tan/t-one/pull/3#issuecomment-7367677550) 使用回环源和独立测试键，不能视为 GitHub 产物换版通过。GitHub RC 按设计不能作为稳定更新目标；对隔离设备下发尚未发布的 `0.1.0` 时，定时器访问 GitHub API 返回 HTTP 403（该出口的匿名配额为零），后台显示更新失败，服务 PID 和版本未变。正式源更新与回退尚未在确认矩阵通过，未创建稳定标签、未部署生产。
+- [隔离预览](https://infra-book.woodcoal.cn/) 的服务器详情及 `/api/healthz` 已核对。GitHub RC 在干净 Debian 13.8 amd64 虚拟机完成 HTTPS 接入、systemd 重复安装、心跳配置 `5 → 7 → 5` 秒及卸载；配置和身份摘要保留。更早的[四机回环测试](https://github.com/mu-xiao-tan/t-one/pull/3#issuecomment-7367677550) 使用独立测试键，不能代替正式产物验收。
+- [稳定版构建](https://github.com/mu-xiao-tan/t-one/actions/runs/47048132256) 从主线 `24d39913f8c5` 生成签名草稿。四台 amd64 QEMU 虚拟机用隔离 HTTPS 入口取得未改动的 CI 文件，设备使用内置发布公钥验签，通过公网看板接收策略及回传结果。Debian 13.8（内核 6.12.118、systemd 257）运行中换版；Debian 12.15（6.1.0-57、252）及 CentOS Stream 10（6.12.0-289、257）注入候选启动失败，恢复运行 RC；CentOS Stream 9（5.14.0-769、252）停机换版后保持停止，显式启动后结算成功。两台 CentOS 均保持 SELinux Enforcing；四台的配置及身份摘要不变。
+- [Linux 0.1.0 正式版](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.0) 发布的是同一份草稿，没有重新构建或更换资产。公开匿名下载与验收文件逐字节一致，使用独立公钥验签成功。Linux amd64 压缩包 SHA-256 为 `aee3cf8822241667f2c18c6999a5e2b1f6188fbd22f4727404f4cec8bbdcbb12`。未给现有设备分配本版本，未部署生产。
+- **A13 通过**：公开后在 Debian 12.15 用 GitHub 原始 HTTPS 地址执行 `update --check`，PID 和版本未变；原有 systemd 定时器随后匿名下载签名产物、换版并上报「更新成功」（PID `2095 → 2192`）。CentOS Stream 10 同样从公开 GitHub 获取产物，候选启动失败后恢复 RC 并上报「已回退」（PID `4156 → 4370`）。两台安装文件与 CI 产物一致，配置及身份摘要未变。测试虚机把 `api.github.com` 解析到 GitHub 真实地址以避开本机共享代理已耗尽的匿名配额，仍校验 GitHub TLS、无 API 令牌；共用代理仍可能限流，不向主机注入令牌。
 
 ## 证据记录与最终放行
 
