@@ -91,6 +91,8 @@ func (app application) serve(ctx context.Context) error {
 		}
 	}
 	backoff := time.Duration(0)
+	var sampler resourceSampler
+	acceptsSnapshot := false
 	for ctx.Err() == nil {
 		value, err := app.paths.loadLocal()
 		if err == nil {
@@ -99,10 +101,14 @@ func (app application) serve(ctx context.Context) error {
 		if err := refreshState(); err != nil {
 			return err
 		}
-		response, err := app.transport.Heartbeat(ctx, id.Server, id.Credential, client.Heartbeat{
+		beat := client.Heartbeat{
 			Version: app.version, OS: runtime.GOOS, Arch: runtime.GOARCH, Build: app.build,
 			AppliedRevision: state.Revision, IntervalSeconds: state.IntervalSeconds,
-		})
+		}
+		if acceptsSnapshot {
+			beat.ResourceSnapshot = sampler.sample()
+		}
+		response, err := app.transport.Heartbeat(ctx, id.Server, id.Credential, beat)
 		if err == nil {
 			if response.Revision < 0 || (response.IntervalSeconds != nil && !validInterval(*response.IntervalSeconds)) {
 				err = errors.New("后台配置无效，保留最后有效值")
@@ -114,6 +120,11 @@ func (app application) serve(ctx context.Context) error {
 					err = errors.New("无法保存后台配置，保留最后有效值")
 				}
 			}
+		}
+		// 连接故障或服务端回滚后，先恢复兼容心跳，再重新确认采集能力。
+		acceptsSnapshot = err == nil && response.AcceptsResourceSnapshot
+		if !acceptsSnapshot {
+			sampler.previous = cpuTimes{}
 		}
 		if err != nil && ctx.Err() == nil {
 			if backoff == 0 {

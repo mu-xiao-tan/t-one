@@ -24,9 +24,16 @@ export const historyQuery = z.object({
 });
 export const emptyInput = z.strictObject({});
 export const inviteInput = z.strictObject({ token: z.string().max(47).regex(invitePattern) });
+const resourcePercent = z.number().min(0).max(100).nullable();
+const resourceSnapshot = z.strictObject({
+  cpuPercent: resourcePercent, memoryPercent: resourcePercent, rootDiskPercent: resourcePercent,
+});
 export const heartbeatInput = z.strictObject({
   version: reportedVersion, os: z.literal('linux'), arch: z.literal('amd64'), build: z.literal('standard'),
   appliedRevision: revision, intervalSeconds,
+  resourceSnapshot: resourceSnapshot.refine(({ cpuPercent, memoryPercent, rootDiskPercent }) =>
+    cpuPercent !== null || memoryPercent !== null || rootDiskPercent !== null,
+  ).optional(),
 });
 export const resultInput = z.strictObject({
   id, version: stableVersion, status: z.enum(deviceResults), message: z.string().max(1024).optional(),
@@ -40,10 +47,13 @@ export const operationHeader = z.object({ 'idempotency-key': z.string().max(80) 
 export const summaryResponse = z.object({ state: z.enum(states), version: reportedVersion.nullable(), lastSeen: timestamp.nullable() });
 export const targetResponse = z.object({ id, version: stableVersion });
 export const policyResponse = z.object({ update: targetResponse.nullable() });
-export const heartbeatResponse = policyResponse.extend({ revision, intervalSeconds: intervalSeconds.nullable() });
+export const heartbeatResponse = policyResponse.extend({
+  revision, intervalSeconds: intervalSeconds.nullable(), acceptsResourceSnapshot: z.literal(true),
+});
 export const detailResponse = summaryResponse.extend({
   serverId: id, os: z.string().nullable(), arch: z.string().nullable(), build: z.string().nullable(),
   inviteExpiresAt: timestamp.nullable(),
+  resourceSnapshot: resourceSnapshot.extend({ reportedAt: timestamp, stale: z.boolean() }).nullable(),
   config: z.object({ revision, intervalSeconds: intervalSeconds.nullable(), appliedRevision: revision.nullable(), effectiveIntervalSeconds: intervalSeconds.nullable() }),
   update: targetResponse.extend({ waveId: id.nullable(), status: z.enum(['waiting', 'paused', 'unknown', ...deviceResults]), enabled: z.boolean(), updatedAt: timestamp, message: z.null() }).nullable(),
   capabilities: z.object({ bind: z.boolean(), configure: z.boolean(), update: z.boolean(), history: z.boolean() }),

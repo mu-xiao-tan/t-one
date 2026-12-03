@@ -4,7 +4,7 @@ import { authorizationToken } from '@nocobase/app-plugin-authorization/server';
 import { selection } from '@nocobase/authorization/core';
 import { createAppTest } from '@nocobase/app-testing/server';
 import { databaseManagerToken } from '@nocobase/db';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { z } from 'zod';
 import { createStandaloneServer } from '../../server/standalone.js';
 
@@ -124,13 +124,26 @@ test('uses both ordinary inventory scope and each management scope; device crede
   }
   const ordinary = await signIn(testApp, { username: 't_one_host_scoped', password: userSecret });
   const member = await signIn(testApp, { username: 't_one_host_member', password: userSecret });
-  expect((await request(path(a))).status).toBe(401);
-  expect((await member.fetch(path(a))).status).toBe(403);
-  expect((await ordinary.fetch(path(c))).status).toBe(404);
+  const viewOnlyCredential = await enroll(request, (await createInvite(admin, b)).token);
+  const hiddenCredential = await enroll(request, (await createInvite(admin, c)).token);
+  const resourceSnapshot = { cpuPercent: 12.5, memoryPercent: null, rootDiskPercent: 100 };
+  for (const credential of [viewOnlyCredential, hiddenCredential]) {
+    expect((await request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), resourceSnapshot }, credential))).status).toBe(200);
+  }
+  expect((await request(path(b))).status).toBe(401);
+  expect((await member.fetch(path(b))).status).toBe(403);
+  const hidden = await ordinary.fetch(path(c));
+  expect(hidden.status).toBe(404);
+  expect(await hidden.json()).not.toHaveProperty('data');
   expect((await ordinary.fetch(`${path(c)}/invite`, browserRequest({}))).status).toBe(404);
   expect((await ordinary.fetch(`${path(b)}/invite`, browserRequest({}))).status).toBe(403);
   expect(await (await ordinary.fetch(path(a))).json()).toMatchObject({ data: { capabilities: { bind: true, configure: false, update: false, history: false } } });
-  expect(await (await ordinary.fetch(path(b))).json()).toMatchObject({ data: { capabilities: { bind: false, configure: false, update: false, history: false } } });
+  const viewOnly = await ordinary.fetch(path(b));
+  expect(viewOnly.status).toBe(200);
+  expect(await viewOnly.json()).toMatchObject({ data: {
+    capabilities: { bind: false, configure: false, update: false, history: false },
+    resourceSnapshot: { ...resourceSnapshot, reportedAt: expect.any(String), stale: false },
+  } });
   for (const [suffix, method] of [['config', 'PUT'], ['update', 'PUT'], ['history', 'GET']]) {
     const result = await ordinary.fetch(`${path(a)}/${suffix}`, method === 'GET' ? undefined : browserRequest({}, method));
     expect(result.status).toBe(403);
@@ -140,7 +153,7 @@ test('uses both ordinary inventory scope and each management scope; device crede
   const list = await ordinary.fetch(`/hostAgents?serverIds=${a},${b},${c}`);
   expect(await list.json()).toEqual({ data: {
     [a]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false },
-    [b]: { state: 'unbound', version: null, lastSeen: null, canUpdate: false },
+    [b]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false },
   } });
   expect((await request(path(a), { headers: { Authorization: `Bearer ${credential}` } })).status).toBe(401);
   expect((await request(`/inventory/servers/${a}`, { headers: { Authorization: `Bearer ${credential}` } })).status).toBe(401);
@@ -153,7 +166,7 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   const id = await createServer(admin, 'Agent configuration');
   const credential = await enroll(request, (await createInvite(admin, id)).token);
   const beat = (body: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest(body, credential));
-  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null } });
+  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true } });
   const put = (body: unknown) => admin.fetch(`${path(id)}/config`, browserRequest(body, 'PUT'));
   expect((await put({ intervalSeconds: 4, expectedRevision: 0 })).status).toBe(400);
   expect((await put({ intervalSeconds: 3601, expectedRevision: 0 })).status).toBe(400);
@@ -166,14 +179,99 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online' } });
   await reason(await beat(ping(1, 30)), 400, 'HOST_AGENT_INVALID_ACK');
   await reason(await beat(ping(2, 5)), 400, 'HOST_AGENT_INVALID_ACK');
-  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null } });
+  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true } });
   await age20Seconds();
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect((await beat(ping(0, 30, '0.9.0'))).status).toBe(200);
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect(await (await put({ intervalSeconds: null, expectedRevision: 1 })).json()).toMatchObject({ data: { config: { revision: 2, intervalSeconds: null, appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
-  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null } });
+  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true } });
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online', config: { revision: 2, appliedRevision: 2, effectiveIntervalSeconds: 45 } } });
+});
+
+test('keeps only the latest accepted resource snapshot and ages it independently of liveness', async ({ app, testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Latest resource snapshot');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const beat = (body: unknown, token = credential) => request('/hostAgents/v1/heartbeat', deviceRequest(body, token));
+  const detailData = z.object({ data: z.record(z.string(), z.unknown()) });
+  const detail = async () => {
+    const response = await admin.fetch(path(id));
+    expect(response.status).toBe(200);
+    return detailData.parse(await response.json()).data;
+  };
+  // 只拨动 Date，不暂停请求超时；保留登录、邀请和提交凭据使用的真实时间基准。
+  const startedAt = Date.now();
+  const at = (millis: number) => new Date(startedAt + millis);
+  vi.setSystemTime(at(0));
+  try {
+    expect((await beat(ping())).status).toBe(200);
+    expect(await detail()).toMatchObject({ state: 'online', resourceSnapshot: null });
+    expect((await admin.fetch(`${path(id)}/config`, browserRequest({ intervalSeconds: 5, expectedRevision: 0 }, 'PUT'))).status).toBe(200);
+
+    const first = { cpuPercent: 0, memoryPercent: 67.5, rootDiskPercent: null };
+    expect((await beat({ ...ping(1, 5), resourceSnapshot: first })).status).toBe(200);
+    expect((await detail()).resourceSnapshot).toEqual({ ...first, reportedAt: at(0).toISOString(), stale: false });
+
+    vi.setSystemTime(at(1000));
+    const second = { cpuPercent: 100, memoryPercent: null, rootDiskPercent: 25.25 };
+    expect((await beat({ ...ping(1, 5), resourceSnapshot: second })).status).toBe(200);
+    const fresh = { ...second, reportedAt: at(1000).toISOString(), stale: false };
+    expect((await detail()).resourceSnapshot).toEqual(fresh);
+
+    vi.setSystemTime(at(500));
+    expect((await beat({ ...ping(1, 5), resourceSnapshot: first })).status).toBe(200);
+    expect(await detail()).toMatchObject({ lastSeen: at(1000).toISOString(), resourceSnapshot: fresh });
+
+    vi.setSystemTime(at(2000));
+    await reason(await beat({ ...ping(1, 30), resourceSnapshot: first }), 400, 'HOST_AGENT_INVALID_ACK');
+    expect((await beat({ ...ping(0, 30), resourceSnapshot: first })).status).toBe(200);
+    expect(await detail()).toMatchObject({ lastSeen: at(1000).toISOString(), resourceSnapshot: fresh });
+
+    expect((await admin.fetch(`${path(id)}/config`, browserRequest({ intervalSeconds: null, expectedRevision: 1 }, 'PUT'))).status).toBe(200);
+    vi.setSystemTime(at(15_999));
+    expect((await beat(ping(2, 45))).status).toBe(200);
+    expect(await detail()).toMatchObject({ lastSeen: at(15_999).toISOString(), resourceSnapshot: fresh });
+    vi.setSystemTime(at(16_000));
+    expect(await detail()).toMatchObject({ state: 'online', resourceSnapshot: { ...fresh, stale: true } });
+
+    const revoke = await admin.fetch(`${path(id)}/revoke`, browserRequest({}));
+    expect(revoke.status).toBe(200);
+    expect(await revoke.json()).toMatchObject({ data: { state: 'revoked', resourceSnapshot: null } });
+    const revoked = await app.container.resolve(databaseManagerToken).repository('infraHostAgentBindings').findOne({ filter: { serverId: id, status: 'revoked' } });
+    expect(revoked).toMatchObject({ resourceCpuPercent: null, resourceMemoryPercent: null, resourceRootDiskPercent: null, resourceReportedAt: null, resourceExpiresAt: null });
+
+    const newCredential = await enroll(request, (await createInvite(admin, id)).token);
+    await reason(await beat({ ...ping(2, 45), resourceSnapshot: first }), 401, 'HOST_AGENT_INVALID_CREDENTIAL');
+    expect((await beat(ping(2, 45), newCredential)).status).toBe(200);
+    expect(await detail()).toMatchObject({ state: 'online', resourceSnapshot: null });
+    const audit = await admin.fetch(`${path(id)}/history`);
+    expect(audit.status).toBe(200);
+    expect(history.parse(await audit.json()).data.map(({ action }) => action)).toEqual([
+      'enroll', 'invite', 'revoke', 'configure', 'configure', 'enroll', 'invite',
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('rejects malformed or empty resource snapshots without accepting the heartbeat', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Invalid resource snapshot');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  for (const resourceSnapshot of [
+    null,
+    { cpuPercent: null, memoryPercent: null, rootDiskPercent: null },
+    { cpuPercent: 15, rootDiskPercent: null },
+    { cpuPercent: -1, memoryPercent: 50, rootDiskPercent: null },
+    { cpuPercent: 101, memoryPercent: null, rootDiskPercent: null },
+    { cpuPercent: null, memoryPercent: '50', rootDiskPercent: null },
+    { cpuPercent: null, memoryPercent: null, rootDiskPercent: 5, reportedAt: '2000-01-01T00:00:00.000Z' },
+  ]) {
+    const result = await request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), resourceSnapshot }, credential));
+    expect(result.status).toBe(400);
+  }
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'pending', lastSeen: null, resourceSnapshot: null } });
 });
 
 test('scopes update offers and results to the selected device, records replay once, and does not confuse policy reads with heartbeats', async ({ testApp, request }) => {
