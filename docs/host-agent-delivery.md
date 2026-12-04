@@ -196,6 +196,12 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 
 - 覆盖入口：`tests/server/host-agents.test.ts`、`tests/server/host-agent-monitor-alerts.test.ts`、`tests/database/host-agents-migration.test.ts`、`tests/client/host-agent-panel.test.tsx`（33 项通过）。另通过 Linux Go 竞态测试、Windows amd64 标准版交叉构建和前后端类型检查。未发布签名包、未升级生产设备；待 PR 合并候选和目标发行版复验。
 
+### Linux 0.1.2 签名发布与设备复验
+
+- [Actions 47424188682](https://github.com/mu-xiao-tan/t-one/actions/runs/47424188682) 从 `4c8eaf6` 签名生成仅 Linux amd64 资产。隔离 QEMU 实测同一批签名文件：Debian 13 与 CentOS Stream 10 运行中自动换版并上报历史；Debian 12 注入新版启动失败后恢复 `0.1.0-rc.1`；CentOS Stream 9 停机换版后保持停止，显式启动后结算成功并上报历史。配置与身份摘要均未变。
+- [0.1.2 正式版](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.2) 匿名下载与隔离验收文件逐字节一致，独立公钥验签通过；包 SHA-256 为 `917fd825c8748f6c4893a0a362c28552c4fa87ff0824699478fa662787f06f8f`。
+- 仅分配给 `Agent.Cola`：设备回报更新失败，仍以 `0.1.0-rc.1` 在线，未收到监控样本。旧客户端回执不含失败详情，须从目标机更新服务日志定位，不重复下发同一失败版本。`Agent.Server` 未分配更新。
+
 ## Agent 工作台（P10）
 
 - **A20 · 已绑定服务器工作台**：应用侧栏的「Agent」分组提供健康状态、监控历史及管理与操作记录。只列出当前有权查看的有效绑定，包括失联设备，不列出未绑定、仅发出邀请或已撤销的设备。配置和更新继续走现有系统设置，首次绑定仍从服务器台账发起。
