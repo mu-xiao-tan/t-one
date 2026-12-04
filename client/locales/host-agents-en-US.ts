@@ -12,6 +12,9 @@ const hostAgents = {
   workspace: {
     group: 'Agent', overview: 'Overview', health: 'Health', monitoring: 'Monitoring history', operations: 'Management and activity',
     server: 'Server', noBound: 'No accessible servers have an Agent binding. Bind an Agent from the Servers ledger.',
+    pinServer: 'Pin {{server}}', unpinServer: 'Unpin {{server}}', pinnedServers: 'Pinned servers',
+    noPinnedServers: 'Use the pin beside the server selector to add a shortcut.',
+    pinSaveFailed: 'Could not save pinned servers. Try again.',
     noMonitoring: 'This Agent does not provide monitoring samples yet. Its heartbeat is available on the Health page.',
     noOperations: 'You do not have permission to manage this Agent or read its activity.',
     overviewHint: 'Add the resource trends you want to follow. Your choices are saved to your account.',
