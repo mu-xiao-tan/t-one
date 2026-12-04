@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/mu-xiao-tan/t-one/agent/internal/update"
 	"github.com/mu-xiao-tan/t-one/agent/internal/winhost"
@@ -359,7 +360,10 @@ func runTask(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	out, err := exec.CommandContext(ctx, filepath.Join(system, "schtasks.exe"), args...).CombinedOutput()
 	if err != nil {
-		return out, fmt.Errorf("任务计划程序操作失败：%w", err)
+		if detail := taskErrorText(out); detail != "" {
+			return out, fmt.Errorf("任务计划程序 %s 失败：%s（%w）", args[0], detail, err)
+		}
+		return out, fmt.Errorf("任务计划程序 %s 失败：%w", args[0], err)
 	}
 	return out, nil
 }
@@ -389,6 +393,21 @@ func taskText(out []byte) []byte {
 		return []byte(string(utf16.Decode(units)))
 	}
 	return bytes.TrimPrefix(out, []byte{0xef, 0xbb, 0xbf})
+}
+
+func taskErrorText(out []byte) string {
+	out = taskText(out)
+	if len(out) != 0 && !utf8.Valid(out) {
+		cp, err := windows.GetConsoleOutputCP()
+		if err != nil || cp == 0 {
+			cp = 1 // CP_OEMCP：无控制台时使用系统 OEM 代码页。
+		}
+		decoded := make([]uint16, len(out))
+		if n, err := windows.MultiByteToWideChar(cp, 0, &out[0], int32(len(out)), &decoded[0], int32(len(decoded))); err == nil {
+			return strings.TrimSpace(string(utf16.Decode(decoded[:n])))
+		}
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func taskCharset(charset string, input io.Reader) (io.Reader, error) {
