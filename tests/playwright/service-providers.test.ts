@@ -288,13 +288,13 @@ test('a mobile maintainer can create, search, view and edit; a reader can only v
     expect(await savedProvider.json()).toMatchObject({ data: { logoUrl: null } });
 
     await mobile.goto(url('service-providers'));
-    await mobile.getByRole('button', { name: 'Advanced filters' }).click();
-    const filters = mobile.getByRole('dialog', { name: 'Advanced filters' });
-    await filters.getByText('Basic filters', { exact: true }).click();
+    await mobile.getByRole('button', { name: 'Filters', exact: true }).click();
+    const filters = mobile.getByRole('dialog', { name: 'Filters' });
+    await expect(filters.getByRole('tab', { name: 'Basic search' })).toHaveAttribute('aria-selected', 'true');
     await filters.getByRole('textbox', { name: 'Website', exact: true }).fill('missing.example');
     await filters.getByRole('button', { name: 'Apply filters' }).click();
     await expect(mobile.getByText('No results', { exact: true })).toBeVisible();
-    await mobile.getByRole('button', { name: 'Advanced filters' }).click();
+    await mobile.getByRole('button', { name: /^Filters/u }).click();
     await expect(filters.getByRole('textbox', { name: 'Website', exact: true })).toHaveValue('missing.example');
     await filters.getByRole('textbox', { name: 'Website', exact: true }).fill('harbor.example');
     await filters.getByRole('button', { name: 'Apply filters' }).click();

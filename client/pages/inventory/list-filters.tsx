@@ -8,6 +8,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { Field, FieldError, FieldLabel } from '#components/ui/field';
 import { Input } from '#components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '#components/ui/select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '#components/ui/tabs';
 import { inventory, type InventoryField, type InventoryKind } from '../../../shared/inventory.js';
 import { inventoryConditionOperators, parseInventoryConditions } from '../../../shared/inventory-query.js';
 import { RelationPicker } from './choices.js';
@@ -38,12 +39,12 @@ export function InventoryListFilters({ kind, filters, allowed, onApply }: Filter
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger render={<Button type='button' variant='outline' />}>
         <SlidersHorizontal aria-hidden='true' />
-        {t('inventory.filter.advanced')}
+        {t('inventory.filter.title')}
         {count > 0 ? <span className='rounded-sm bg-muted px-1 tabular-nums'>{count}</span> : null}
       </DialogTrigger>
       <DialogContent className='sm:max-w-2xl'>
         <DialogHeader>
-          <DialogTitle>{t('inventory.filter.advanced')}</DialogTitle>
+          <DialogTitle>{t('inventory.filter.title')}</DialogTitle>
           <DialogDescription>{t('inventory.filter.help')}</DialogDescription>
         </DialogHeader>
         {open ? <FilterForm kind={kind} fields={fields} conditionFields={conditionFields} filters={filters} onApply={(values) => {
@@ -61,6 +62,7 @@ function FilterForm({ kind, fields, conditionFields, filters, onApply }: Pick<Fi
 }) {
   const { t } = useTranslation();
   const formId = useId();
+  const [tab, setTab] = useState('basic');
   const [draft, setDraft] = useState<Readonly<Record<string, string | undefined>>>(filters);
   const [original] = useState(() => filters.conditions ? parseInventoryConditions(filters.conditions) : undefined);
   const [root, setRoot] = useState(() => makeConditionGroup(original));
@@ -74,23 +76,33 @@ function FilterForm({ kind, fields, conditionFields, filters, onApply }: Pick<Fi
       <form id={formId} className='grid min-w-0 gap-3' onSubmit={(event) => {
         event.preventDefault();
         setSubmitted(true);
-        if (invalidRange || invalidConditions) return;
+        if (invalidRange || invalidConditions) {
+          setTab(invalidRange ? 'basic' : 'advanced');
+          return;
+        }
         onApply({ ...Object.fromEntries(fields.map(({ key }) => [key, draft[key]?.trim() || undefined])), conditions: encoded });
       }}>
-        {conditionFields.length || root.children.length ? <ConditionGroups kind={kind} group={root} fields={conditionFields} onChange={setRoot} /> : null}
-        {invalidLink || (submitted && invalidConditions) ? <FieldError role='alert'>{t('inventory.filter.invalidConditions')}</FieldError> : null}
-        {fields.length ? <details open={fields.some(({ key }) => Object.hasOwn(filters, key)) || undefined}>
-          <summary className='cursor-pointer py-1 font-medium'>{t('inventory.filter.basic')}</summary>
-          <div className='grid grid-cols-2 gap-3 pt-2'>
-            {fields.map((definition) => <FilterInput key={definition.key} kind={kind} definition={definition} value={draft[definition.key] ?? ''} onChange={(value) => setDraft((current) => ({ ...current, [definition.key]: value }))} />)}
-            {invalidRange ? <FieldError className='col-span-2' role='alert'>{t('inventory.filter.invalidRange')}</FieldError> : null}
-          </div>
-        </details> : null}
+        <Tabs value={tab} onValueChange={setTab} className='min-w-0 gap-3'>
+          <TabsList aria-label={t('inventory.filter.title')} className='w-full group-data-horizontal/tabs:h-9 sm:w-fit'>
+            <TabsTrigger type='button' value='basic' className='px-3'>{t('inventory.filter.basic')}</TabsTrigger>
+            <TabsTrigger type='button' value='advanced' className='px-3'>{t('inventory.filter.advanced')}</TabsTrigger>
+          </TabsList>
+          <TabsContent value='basic'>
+            {fields.length ? <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
+              {fields.map((definition) => <FilterInput key={definition.key} kind={kind} definition={definition} value={draft[definition.key] ?? ''} onChange={(value) => setDraft((current) => ({ ...current, [definition.key]: value }))} />)}
+              {invalidRange ? <FieldError className='col-span-full' role='alert'>{t('inventory.filter.invalidRange')}</FieldError> : null}
+            </div> : <p className='text-muted-foreground'>{t('inventory.filter.noFields')}</p>}
+          </TabsContent>
+          <TabsContent value='advanced' className='space-y-3'>
+            {conditionFields.length || root.children.length ? <ConditionGroups kind={kind} group={root} fields={conditionFields} onChange={setRoot} /> : <p className='text-muted-foreground'>{t('inventory.filter.noFields')}</p>}
+            {invalidLink || (submitted && invalidConditions) ? <FieldError role='alert'>{t('inventory.filter.invalidConditions')}</FieldError> : null}
+          </TabsContent>
+        </Tabs>
       </form>
       <DialogFooter>
         <Button type='button' variant='ghost' onClick={() => { setDraft({}); setRoot(makeConditionGroup()); setInvalidLink(false); setSubmitted(false); }}>{t('inventory.filter.reset')}</Button>
         <DialogClose render={<Button type='button' variant='outline' />}>{t('settings.cancel')}</DialogClose>
-        <Button type='submit' form={formId} disabled={invalidRange}>{t('inventory.filter.apply')}</Button>
+        <Button type='submit' form={formId}>{t('inventory.filter.apply')}</Button>
       </DialogFooter>
     </>
   );
@@ -120,7 +132,7 @@ function FilterInput({ kind, definition: { key, field, type }, value, onChange }
     missing: t('inventory.expiry.missing'), ...(value === 'reminders' ? { reminders: t('inventory.expiry.reminders') } : {}),
   } : { any: t('inventory.filter.any'), true: t('inventory.enabled'), false: t('inventory.disabled') };
   return (
-    <Field className={type === 'date' ? 'min-w-0' : 'col-span-2'}>
+    <Field className={type === 'date' ? 'min-w-0' : 'col-span-full'}>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
       {type === 'relation' ? (
         <RelationPicker id={id} kind={kind} field={field} values={value ? [value] : []} label={label} placeholder={t('inventory.filter.any')}

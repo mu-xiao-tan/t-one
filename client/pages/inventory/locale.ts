@@ -78,9 +78,9 @@ export const inventoryEnUS = {
   filter: {
     expiry: 'Expiry', expired: 'Expired', today: 'Due today', upcoming: 'Due soon',
     providerId: 'Registrar or DNS provider',
-    advanced: 'Advanced filters', apply: 'Apply filters', reset: 'Reset', any: 'Any',
+    title: 'Filters', advanced: 'Advanced filters', apply: 'Apply filters', reset: 'Reset', any: 'Any',
     expiresFrom: 'Expires from', expiresTo: 'Expires through', invalidRange: 'The end date cannot be before the start date.',
-    help: 'Combine conditions and groups. Basic filters and the search term also apply.', basic: 'Basic filters',
+    help: 'The search term and conditions in both tabs apply together.', basic: 'Basic search', noFields: 'No fields are available to filter here.',
     group: 'Condition group', match: 'Match mode', and: 'Match all (AND)', or: 'Match any (OR)',
     addCondition: 'Add condition', removeCondition: 'Remove condition', addGroup: 'Add group', removeGroup: 'Remove group',
     field: 'Field', operator: 'Operator', value: 'Value', unavailableField: 'This field is unavailable.',
@@ -222,9 +222,9 @@ export const inventoryZhCN: LocaleResource<typeof inventoryEnUS> = {
   filter: {
     expiry: '到期状态', expired: '已过期', today: '今日到期', upcoming: '即将到期',
     providerId: '注册商或 DNS 服务商',
-    advanced: '高级筛选', apply: '应用筛选', reset: '重置', any: '不限',
+    title: '查询', advanced: '高级筛选', apply: '应用筛选', reset: '重置', any: '不限',
     expiresFrom: '到期起日', expiresTo: '到期止日', invalidRange: '结束日期不能早于开始日期。',
-    help: '按需组合条件与条件组，关键词和基础筛选仍同时生效。', basic: '基础筛选',
+    help: '两个选项卡中的条件会与关键词一起生效。', basic: '基础查询', noFields: '此处没有可用于筛选的字段。',
     group: '条件组', match: '匹配方式', and: '满足全部（且）', or: '满足任意（或）',
     addCondition: '添加条件', removeCondition: '移除条件', addGroup: '添加条件组', removeGroup: '移除条件组',
     field: '字段', operator: '比较方式', value: '值', unavailableField: '此字段不可用。',

@@ -338,28 +338,43 @@ it('edits a nested condition group and keeps it in list and counts until reset',
     }
     return new Response(null, { status: 404 });
   });
-  await user.click(await screen.findByRole('button', { name: 'Advanced filters' }));
-  const dialog = within(await screen.findByRole('dialog', { name: 'Advanced filters' }));
+  await user.click(await screen.findByRole('button', { name: 'Filters' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Filters' }));
+  const basic = dialog.getByRole('tab', { name: 'Basic search' });
+  const advanced = dialog.getByRole('tab', { name: 'Advanced filters' });
+  expect(basic).toHaveAttribute('aria-selected', 'true');
+  expect(dialog.queryByRole('button', { name: 'Add group' })).not.toBeInTheDocument();
+  await user.type(dialog.getByRole('textbox', { name: 'Name' }), 'host');
+  await user.click(advanced);
   await user.click(dialog.getByRole('button', { name: 'Add group' }));
   const nested = within(dialog.getAllByRole('group', { name: 'Condition group' })[1]);
   await user.click(nested.getByRole('combobox', { name: 'Match mode' }));
   await user.click(await screen.findByRole('option', { name: 'Match any (OR)' }));
   await user.click(nested.getByRole('button', { name: 'Add condition' }));
+  await user.click(basic);
+  expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue('host');
   await user.click(dialog.getByRole('button', { name: 'Apply filters' }));
   expect(dialog.getByRole('alert')).toHaveTextContent('Complete or remove incomplete groups and conditions.');
-  await user.type(nested.getByRole('textbox', { name: 'Value' }), 'Harbor');
+  expect(advanced).toHaveAttribute('aria-selected', 'true');
+  await user.type(dialog.getByRole('textbox', { name: 'Value' }), 'Harbor');
+  await user.click(basic);
   await user.click(dialog.getByRole('button', { name: 'Apply filters' }));
   const encoded = JSON.stringify({ op: 'and', conditions: [{ op: 'or', conditions: [{ field: 'name', op: 'contains', value: 'Harbor' }] }] });
   await waitFor(() => expect(lists.at(-1)?.get('conditions')).toBe(encoded));
   await waitFor(() => expect(counts.at(-1)?.get('conditions')).toBe(encoded));
+  expect(lists.at(-1)?.get('title')).toBe('host');
   expect(screen.queryByRole('button', { name: /Reminders on/u })).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: /Advanced filters/u }));
-  const reopened = within(await screen.findByRole('dialog', { name: 'Advanced filters' }));
+  await user.click(screen.getByRole('button', { name: /^Filters/u }));
+  const reopened = within(await screen.findByRole('dialog', { name: 'Filters' }));
+  expect(reopened.getByRole('tab', { name: 'Basic search' })).toHaveAttribute('aria-selected', 'true');
+  expect(reopened.getByRole('textbox', { name: 'Name' })).toHaveValue('host');
+  await user.click(reopened.getByRole('tab', { name: 'Advanced filters' }));
   expect(reopened.getByRole('textbox', { name: 'Value' })).toHaveValue('Harbor');
   await user.click(reopened.getByRole('button', { name: 'Reset' }));
   await user.click(reopened.getByRole('button', { name: 'Apply filters' }));
   await waitFor(() => expect(lists.at(-1)?.has('conditions')).toBe(false));
   await waitFor(() => expect(counts.at(-1)?.has('conditions')).toBe(false));
+  expect(lists.at(-1)?.has('title')).toBe(false);
 });
 
 it('keeps phone cards compact and their expiry badge numeric', async () => {
