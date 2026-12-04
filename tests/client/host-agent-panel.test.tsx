@@ -13,6 +13,7 @@ import type { AgentUpdate, HostAgent } from '../../client/pages/host-agents/mode
 import type { MonitoringData, MonitoringPolicy } from '../../client/pages/host-agents/monitoring-model.js';
 import HostAgentSettings from '../../client/pages/settings/host-agents/index.js';
 import AgentOverviewPage from '../../client/pages/host-agents/overview.js';
+import AgentHealthPage from '../../client/pages/host-agents/health.js';
 
 const id = 'ab8aacaa-4a5d-4893-8910-bbcae26c590b';
 const otherId = 'ab8aacaa-4a5d-4893-8910-bbcae26c590c';
@@ -49,6 +50,7 @@ async function renderAgent({ initial, route = '/detail', serverAccess = true, si
     <AuthenticationProvider>
       <Routes>
         <Route path='/agents' element={<AgentOverviewPage />} />
+        <Route path='/agents/health' element={<AgentHealthPage />} />
         <Route path='/detail' element={<AgentPanel serverId={id} />} />
         <Route path={settings} element={<HostAgentSettings />} />
       </Routes>
@@ -443,4 +445,40 @@ it('draws only the chosen resource metric and does not query a saved chart whose
   expect(screen.queryByText('Avg 78% · Min 70% · Max 94%')).not.toBeInTheDocument();
   expect(screen.getByText('This chart’s server is no longer bound or accessible to you.')).toBeVisible();
   expect(requests.filter((request) => request.includes('/monitoring?'))).toEqual([`GET /api${monitoringPath}?days=7`]);
+});
+
+it('pins accessible servers and uses their shortcuts to switch the health view', async () => {
+  const user = userEvent.setup();
+  const hiddenId = 'ab8aacaa-4a5d-4893-8910-bbcae26c590d';
+  const stored: string[][] = [];
+  await renderAgent({ initial: state({ version: '1.0.1' }), route: `/agents/health?server=${otherId}`, signedIn: true, async respond(request) {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith('/users/me/preferences')) return Response.json({ data: { 'host-agents.pinned-servers': [hiddenId, id] } });
+    if (url.pathname.endsWith('/users/me/preferences/host-agents.pinned-servers') && request.method === 'PUT') {
+      stored.push((await request.json()).value);
+      return Response.json({ data: {} });
+    }
+    if (url.pathname.endsWith('/hostAgents/boundServers')) return Response.json({ data: [
+      { id, name: 'Linux A', os: 'linux' }, { id: otherId, name: 'Windows B', os: 'windows' },
+    ] });
+    if (url.pathname.endsWith(`/hostAgents/${otherId}`)) return Response.json({ data: state({ serverId: otherId, os: 'windows', version: '2.0.2' }) });
+  } });
+
+  const pin = await screen.findByRole('button', { name: 'Pin Windows B' });
+  await waitFor(() => expect(pin).toBeEnabled());
+  await user.click(pin);
+  const pinned = within(screen.getByRole('region', { name: 'Pinned servers' }));
+  expect(pinned.getAllByRole('button').map((button) => button.textContent)).toEqual(['Linux A', 'Windows B']);
+  expect(pinned.getByRole('button', { name: 'Windows B' })).toHaveAttribute('aria-pressed', 'true');
+  await waitFor(() => expect(stored).toEqual([[hiddenId, id, otherId]]));
+
+  await user.click(pinned.getByRole('button', { name: 'Linux A' }));
+  expect(await screen.findByText('1.0.1')).toBeVisible();
+  expect(pinned.getByRole('button', { name: 'Linux A' })).toHaveAttribute('aria-pressed', 'true');
+  const unpin = screen.getByRole('button', { name: 'Unpin Linux A' });
+  await waitFor(() => expect(unpin).toBeEnabled());
+  await user.click(unpin);
+  await waitFor(() => expect(stored.at(-1)).toEqual([hiddenId, otherId]));
+  expect(pinned.queryByRole('button', { name: 'Linux A' })).not.toBeInTheDocument();
+  expect(screen.getByText('1.0.1')).toBeVisible();
 });

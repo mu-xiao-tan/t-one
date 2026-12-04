@@ -12,6 +12,9 @@ const hostAgents: HostAgentsLocale = {
   workspace: {
     group: 'Agent', overview: '概览', health: '健康状态', monitoring: '监控历史', operations: '管理与操作记录',
     server: '服务器', noBound: '暂无可查看的已绑定服务器。请在服务器台账发起绑定。',
+    pinServer: '置顶 {{server}}', unpinServer: '取消置顶 {{server}}', pinnedServers: '常用服务器',
+    noPinnedServers: '点击服务器选择器旁的图钉，添加常用入口。',
+    pinSaveFailed: '未能保存常用服务器，请重试。',
     noMonitoring: '此 Agent 尚不提供监控采样，可在健康状态查看心跳。',
     noOperations: '你没有这台服务器的 Agent 管理或操作记录查看权限。',
     overviewHint: '添加自己常看的资源趋势图。配置随账号同步，不影响其他用户。',
