@@ -40,18 +40,19 @@ async function createServer(admin: TestSession, name: string, assignee?: string)
   return (await response.json()).data.id as string;
 }
 
-async function bind(admin: TestSession, send: (path: string, init: RequestInit) => Promise<Response>, serverId: string) {
+async function bind(admin: TestSession, send: (path: string, init: RequestInit) => Promise<Response>, serverId: string, os = 'linux') {
+  const beat = { ...heartbeat, os, build: os === 'windows' ? 'compat' : 'standard' };
   const invite = await admin.fetch(`${serverPath(serverId)}/invite`, request({}));
   expect(invite.status).toBe(200);
   const { data: { token } } = await invite.json();
   const response = await send('/hostAgents/v1/enroll', deviceRequest({ token }));
   expect(response.status).toBe(200);
   const { data: { credential } } = await response.json();
-  // The first accepted Linux heartbeat identifies the binding as Linux before policy can be configured.
-  expect((await send('/hostAgents/v1/heartbeat', deviceRequest(heartbeat, credential))).status).toBe(200);
+  // 接收首次心跳后才允许配置该设备的监控策略。
+  expect((await send('/hostAgents/v1/heartbeat', deviceRequest(beat, credential))).status).toBe(200);
   return {
     ping: async () => {
-      expect((await send('/hostAgents/v1/heartbeat', deviceRequest(heartbeat, credential))).status).toBe(200);
+      expect((await send('/hostAgents/v1/heartbeat', deviceRequest(beat, credential))).status).toBe(200);
     },
     report: async (live: MonitoringLive) => {
       expect((await send('/hostAgents/v1/monitoring', deviceRequest({ id: randomUUID(), samples: [], live }, credential))).status).toBe(200);
@@ -152,12 +153,12 @@ test('a missing minute breaks an alert streak even while the prior reading is fr
   }
 });
 
-test('uses the confirmed heartbeat interval after a Linux live history exists, and only real timely heartbeats recover', async ({ app, testApp, request: send }) => {
+for (const os of ['linux', 'windows']) test(`uses the confirmed ${os} heartbeat interval after monitoring and recovers on timely heartbeats`, async ({ app, testApp, request: send }) => {
   const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
   const server = await createServer(admin, 'Offline observation');
   const neverReported = await createServer(admin, 'Never reported monitoring');
-  const agent = await bind(admin, send, server);
-  const legacyAgent = await bind(admin, send, neverReported);
+  const agent = await bind(admin, send, server, os);
+  const legacyAgent = await bind(admin, send, neverReported, os);
   const db = app.container.resolve(databaseManagerToken);
   const base = Date.now();
   try {

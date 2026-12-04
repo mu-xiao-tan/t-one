@@ -40,7 +40,7 @@ function AgentPanelContent({ serverId, management, workspace }: {
   const accessDenied = read.error instanceof ApiClientError && [401, 403, 404].includes(read.error.status);
   useAgentRefresh(!accessDenied, read.reload, 15_000);
   const agent = accessDenied ? undefined : read.data?.data;
-  const monitoring = agent?.monitoringSupported && agent.os === 'linux' && runningBinding(agent);
+  const monitoring = agent?.monitoringSupported && runningBinding(agent);
   const active = agent && runningBinding(agent);
   const detail = !management && !workspace;
   const canManage = agent && settings.can && (agent.capabilities.configure || agent.capabilities.update || agent.capabilities.history);

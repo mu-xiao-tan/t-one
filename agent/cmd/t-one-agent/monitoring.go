@@ -119,7 +119,7 @@ func (app application) monitor(ctx context.Context, id identity, key [32]byte, l
 			scanner = processScanner{}
 		}
 		lastMinute, sampledAt = minute, now
-		resources := sampler.sample(true)
+		resources := sampler.monitorSample()
 		sample := client.MonitoringSample{At: minute.UnixMilli()}
 		if resources != nil {
 			sample.ResourceSnapshot = *resources

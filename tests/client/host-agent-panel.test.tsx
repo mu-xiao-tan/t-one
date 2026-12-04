@@ -332,7 +332,7 @@ it('reads scoped monitoring history, selects samples across a gap, and distingui
       return Response.json({ data: url.searchParams.get('days') === '1' ? data : { ...data, historical: [], events: [] } });
     },
   });
-  const monitoring = within(await screen.findByRole('region', { name: 'Linux monitoring' }));
+  const monitoring = within(await screen.findByRole('region', { name: 'Host monitoring' }));
   expect(await monitoring.findByRole('img', { name: 'Resource usage over time' })).toHaveAccessibleDescription(/Gaps indicate missing measurements/u);
   expect(monitoring.getByText('Avg 28% · Min 28% · Max 28%')).toBeVisible();
   await user.click(monitoring.getByRole('button', { name: 'Older sample' }));
@@ -378,7 +378,7 @@ it('saves a scoped policy without fabricating an Agent acknowledgement', async (
       return Response.json({ data: policy });
     },
   });
-  const editor = within(await screen.findByRole('region', { name: 'Linux monitoring policy' }));
+  const editor = within(await screen.findByRole('region', { name: 'Host monitoring policy' }));
   const names = await editor.findByRole('textbox', { name: 'Process names' });
   const probes = editor.getByRole('textbox', { name: 'HTTPS probe URLs' });
   const save = editor.getByRole('button', { name: 'Save monitoring policy' });
@@ -397,7 +397,7 @@ it('saves a scoped policy without fabricating an Agent acknowledgement', async (
   await user.type(names, 'nginx{Enter}db');
   await user.clear(editor.getByRole('textbox', { name: 'CPU usage' }));
   await user.type(editor.getByRole('textbox', { name: 'Memory usage' }), '87.5');
-  await user.type(editor.getByRole('textbox', { name: 'Root filesystem (/) usage' }), '0');
+  await user.type(editor.getByRole('textbox', { name: 'System volume / root filesystem usage' }), '0');
   await user.click(editor.getByRole('checkbox', { name: 'Send inbox notifications' }));
   await user.click(save);
 
@@ -418,7 +418,7 @@ it('does not request or show a monitoring editor for a visible Linux binding wit
   });
   const panel = within(await screen.findByRole('region', { name: 'Host Agent' }));
   expect(panel.getByText('Online')).toBeVisible();
-  expect(panel.queryByRole('region', { name: 'Linux monitoring policy' })).not.toBeInTheDocument();
+  expect(panel.queryByRole('region', { name: 'Host monitoring policy' })).not.toBeInTheDocument();
   expect(requests.some((request) => request.includes(monitoringPath))).toBe(false);
 });
 

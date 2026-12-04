@@ -366,6 +366,31 @@ test('records both Windows profiles without accepting a Linux compatibility buil
   }
 });
 
+test('negotiates Windows monitoring after heartbeat and reads history and live process data', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Windows monitoring');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const monitoring = `${path(id)}/monitoring`;
+  const config = { expectedRevision: 0, processNames: ['notepad.exe'], probeUrls: ['https://example.com/'],
+    thresholds: { cpu: null, memory: null, disk: null }, notify: false };
+  expect((await admin.fetch(monitoring, browserRequest(config, 'PUT'))).status).toBe(400);
+  const heartbeat = () => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), os: 'windows', build: 'compat' }, credential));
+  expect((await heartbeat()).status).toBe(200);
+  expect((await admin.fetch(monitoring, browserRequest(config, 'PUT'))).status).toBe(200);
+  expect(await (await heartbeat()).json()).toMatchObject({ data: { monitoring: { revision: 1, processNames: ['notepad.exe'] } } });
+  const at = Date.now();
+  const resources = { cpuPercent: 11, memoryPercent: 22, rootDiskPercent: 33 };
+  const tracked = [{ name: 'notepad.exe', state: 'running' }];
+  const probes = [{ url: 'https://example.com/', status: 200, durationMs: 50, error: null }];
+  const batch = { id: randomUUID(), samples: [{ at: Math.floor(at / 60_000) * 60_000, ...resources }],
+    live: { at, revision: 1, resources, processes: { complete: true, tracked, cpu: [], memory: [] }, probes } };
+  expect((await request('/hostAgents/v1/monitoring', deviceRequest(batch, credential))).status).toBe(200);
+  expect(await (await admin.fetch(monitoring)).json()).toMatchObject({ data: {
+    live: { resources, processes: { tracked }, probes, stale: false },
+    historical: [{ cpu: { avg: 11, count: 1 }, memory: { avg: 22 }, disk: { avg: 33 } }],
+  } });
+});
+
 test('scopes update offers and results to the selected device, records replay once, and does not confuse policy reads with heartbeats', async ({ testApp, request }) => {
   const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
   const a = await createServer(admin, 'Wave A');

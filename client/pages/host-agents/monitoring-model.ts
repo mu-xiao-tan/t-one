@@ -7,7 +7,7 @@ export type MonitoringDays = 1 | 7 | 30;
 export const monitoringMetrics = {
   cpu: 'hostAgents.resources.cpu',
   memory: 'hostAgents.resources.memory',
-  disk: 'hostAgents.resources.rootDisk',
+  disk: 'hostAgents.monitoring.storageUsage',
 } as const;
 
 export const monitoringMetricKeys = ['cpu', 'memory', 'disk'] as const;
