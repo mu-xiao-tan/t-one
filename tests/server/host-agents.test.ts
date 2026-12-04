@@ -176,6 +176,20 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online', config: { revision: 2, appliedRevision: 2, effectiveIntervalSeconds: 45 } } });
 });
 
+test('records both Windows profiles without accepting a Linux compatibility build', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  for (const build of ['standard', 'compat'] as const) {
+    const id = await createServer(admin, `Windows ${build}`);
+    const credential = await enroll(request, (await createInvite(admin, id)).token);
+    const beat = (os: string) => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), os, build }, credential));
+    if (build === 'compat') {
+      expect((await beat('linux')).status).toBe(400);
+    }
+    expect((await beat('windows')).status).toBe(200);
+    expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online', os: 'windows', arch: 'amd64', build } });
+  }
+});
+
 test('scopes update offers and results to the selected device, records replay once, and does not confuse policy reads with heartbeats', async ({ testApp, request }) => {
   const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
   const a = await createServer(admin, 'Wave A');

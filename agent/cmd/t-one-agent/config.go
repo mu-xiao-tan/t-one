@@ -9,25 +9,17 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/mu-xiao-tan/t-one/agent/internal/client"
 	"golang.org/x/term"
 )
 
-const serviceAccount = "t-one-agent"
-
 type paths struct {
 	root, settings, runtime, state, units string
-}
-
-func systemPaths() paths {
-	return paths{"/opt/t-one-agent", "/etc/t-one-agent", "/run/t-one-agent", "/var/lib/t-one-agent", "/etc/systemd/system"}
 }
 
 func (p paths) local() string        { return filepath.Join(p.settings, "config.json") }
@@ -54,19 +46,16 @@ type runningState struct {
 func validInterval(value int) bool { return value >= 5 && value <= 3600 }
 
 func readJSON[T any](filename string) (T, error) {
+	return readJSONWith[T](filename, openJSON)
+}
+
+func readJSONWith[T any](filename string, open func(string) (*os.File, error)) (T, error) {
 	var value T
-	file, err := os.OpenFile(filename, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := open(filename)
 	if err != nil {
 		return value, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return value, err
-	}
-	if !info.Mode().IsRegular() {
-		return value, errors.New("配置或状态必须是普通文件")
-	}
 	data, err := io.ReadAll(io.LimitReader(file, 16<<10+1))
 	if err != nil {
 		return value, err
@@ -86,21 +75,12 @@ func readJSON[T any](filename string) (T, error) {
 }
 
 func writeJSON(filename string, value any, gid int, mode os.FileMode) error {
-	dir := filepath.Dir(filename)
-	file, err := os.CreateTemp(dir, ".agent-*")
+	file, err := createJSONTemp(filepath.Dir(filename), gid, mode)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	if gid >= 0 {
-		if err := file.Chown(0, gid); err != nil {
-			return err
-		}
-	}
-	if err := file.Chmod(mode); err != nil {
-		return err
-	}
 	if err := json.NewEncoder(file).Encode(value); err != nil {
 		return err
 	}
@@ -110,19 +90,11 @@ func writeJSON(filename string, value any, gid int, mode os.FileMode) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), filename); err != nil {
-		return err
-	}
-	parent, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	return parent.Sync()
+	return replaceJSON(file.Name(), filename, gid)
 }
 
 func (p paths) loadLocal() (settings, error) {
-	value, err := readJSON[settings](p.local())
+	value, err := readJSONWith[settings](p.local(), openSettingsFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return settings{30}, nil
 	}
@@ -136,7 +108,7 @@ func (p paths) loadLocal() (settings, error) {
 }
 
 func (p paths) loadIdentity() (identity, error) {
-	value, err := readJSON[identity](p.identity())
+	value, err := readJSONWith[identity](p.identity(), openSettingsFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return identity{}, errors.New("设备未登录，请先运行 t-one-agent login")
 	}
@@ -147,46 +119,6 @@ func (p paths) loadIdentity() (identity, error) {
 		return identity{}, errors.New("设备身份文件无效")
 	}
 	return value, nil
-}
-
-func adminRequired() error {
-	if os.Geteuid() != 0 {
-		return errors.New("此操作需要本机管理员权限")
-	}
-	return nil
-}
-
-func configureDir(dir string) (int, error) {
-	gid := 0 // 登录可以先于服务安装；安装后将文件交给实际服务组。
-	group, err := user.LookupGroup(serviceAccount)
-	if err == nil {
-		gid, err = strconv.Atoi(group.Gid)
-		if err != nil {
-			return 0, err
-		}
-	} else {
-		var unknown user.UnknownGroupError
-		if !errors.As(err, &unknown) {
-			return 0, err
-		}
-	}
-	if err := os.MkdirAll(dir, 0750); err != nil {
-		return 0, err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return 0, err
-	}
-	if !info.IsDir() {
-		return 0, errors.New("系统配置目录不是普通目录")
-	}
-	if err := os.Chown(dir, 0, gid); err != nil {
-		return 0, err
-	}
-	if err := os.Chmod(dir, 0750); err != nil {
-		return 0, err
-	}
-	return gid, nil
 }
 
 func (app application) login(ctx context.Context, args []string) error {
