@@ -28,13 +28,16 @@ const resourcePercent = z.number().min(0).max(100).nullable();
 const resourceSnapshot = z.strictObject({
   cpuPercent: resourcePercent, memoryPercent: resourcePercent, rootDiskPercent: resourcePercent,
 });
-export const heartbeatInput = z.strictObject({
-  version: reportedVersion, os: z.literal('linux'), arch: z.literal('amd64'), build: z.literal('standard'),
-  appliedRevision: revision, intervalSeconds,
-  resourceSnapshot: resourceSnapshot.refine(({ cpuPercent, memoryPercent, rootDiskPercent }) =>
-    cpuPercent !== null || memoryPercent !== null || rootDiskPercent !== null,
-  ).optional(),
-});
+const heartbeatFields = { version: reportedVersion, arch: z.literal('amd64'), appliedRevision: revision, intervalSeconds };
+export const heartbeatInput = z.discriminatedUnion('os', [
+  z.strictObject({
+    ...heartbeatFields, os: z.literal('linux'), build: z.literal('standard'),
+    resourceSnapshot: resourceSnapshot.refine(({ cpuPercent, memoryPercent, rootDiskPercent }) =>
+      cpuPercent !== null || memoryPercent !== null || rootDiskPercent !== null,
+    ).optional(),
+  }),
+  z.strictObject({ ...heartbeatFields, os: z.literal('windows'), build: z.enum(['standard', 'compat']) }),
+]);
 export const resultInput = z.strictObject({
   id, version: stableVersion, status: z.enum(deviceResults), message: z.string().max(1024).optional(),
 });

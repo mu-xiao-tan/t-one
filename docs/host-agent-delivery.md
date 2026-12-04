@@ -134,6 +134,27 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 - [Linux 0.1.0 正式版](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.0) 发布的是同一份草稿，没有重新构建或更换资产。公开匿名下载与验收文件逐字节一致，使用独立公钥验签成功。Linux amd64 压缩包 SHA-256 为 `aee3cf8822241667f2c18c6999a5e2b1f6188fbd22f4727404f4cec8bbdcbb12`。未给现有设备分配本版本，未部署生产。
 - **A13 通过**：公开后在 Debian 12.15 用 GitHub 原始 HTTPS 地址执行 `update --check`，PID 和版本未变；原有 systemd 定时器随后匿名下载签名产物、换版并上报「更新成功」（PID `2095 → 2192`）。CentOS Stream 10 同样从公开 GitHub 获取产物，候选启动失败后恢复 RC 并上报「已回退」（PID `4156 → 4370`）。两台安装文件与 CI 产物一致，配置及身份摘要未变。测试虚机把 `api.github.com` 解析到 GitHub 真实地址以避开本机共享代理已耗尽的匿名配额，仍校验 GitHub TLS、无 API 令牌；共用代理仍可能限流，不向主机注入令牌。
 
+## Windows 安装与运维（P7，待验收）
+
+- 构建目标：Server 2016（Build 14393）及以后使用官方 Go 1.27.4 标准包；Server 2008 R2 SP1（Build 7601）、2012、2012 R2 使用锁定 SHA-256 的 XTLS `patched-1.27.4` 兼容工具链。均为 amd64。这是构建目标，不是已支持平台列表。7601 所需补丁和可信根证书以实际 HTTPS 验收为准。
+- 验签流程与 Linux 一致，资产前缀为 `t-one-agent-windows-amd64-standard` 或 `t-one-agent-windows-amd64-compat`。先用独立发布公钥验证签名和包摘要，再解压。首次安装固定构建类型，不能用另一类包覆盖。已包含 Windows 资产的稳定草稿须在 A14 通过后才可公开；公开 RC 仍只包含 Linux。
+- 在提升权限的 PowerShell 中先执行 `.\t-one-agent.exe login --server https://t-one.example.com/main/`，按提示粘贴服务器详情创建的一次性邀请，再执行 `.\t-one-agent.exe service install`。安装注册 `TOneAgent` 自动启动服务及 `T-One Agent Update` 计划任务。服务以 `LocalService` 运行，使用专用服务 SID 读取配置与身份，且只能写入自己的运行和策略状态目录；更新任务由 SYSTEM 运行固定的更新器。
+- 配置和设备身份位于系统 Program Files 下的 `T-One Agent\settings`，用 `config show`、`config set intervalSeconds 30` 和 `config validate` 管理。`service status` 查看 SCM 服务状态。在提升权限的 PowerShell 中执行 `& "$env:ProgramFiles\T-One Agent\t-one-agent-updater.exe" update --check` 检查已分配版本，去掉 `--check` 执行更新。换版前停止在用服务；原先停止的服务仍保持停止，直到执行 `service start` 并验证进程。不要手动修改 SCM 路径、安装选择或更新日志。`service uninstall` 移除服务和更新任务，保留配置与身份；另在看板撤销设备身份可阻止其继续上报。
+
+### A14 实施证据与未通过项
+
+| 用例 | 实测 | 状态 |
+| --- | --- | --- |
+| 标准与兼容构建、包与签名隔离 | 官方 Go 及锁定兼容 Go 均编译出 amd64 PE；用独立测试密钥生成并验证 Linux、Windows 标准与 Windows 兼容三组清单、签名及压缩包摘要。 | 本机构建通过，不是正式 CI 发布证据 |
+| 看板协议与更新流程回归 | 服务端类型检查、6 项 Agent API 集成测试、Linux Go 竞态测试通过；以 Linux 测试夹具验证停止、切换、新版启动失败后恢复，以及停止状态下等待显式启动。隔离 HTTPS 预览见[服务器台账](https://infra-book.woodcoal.cn/servers)，实际详情显示 Agent 区块。 | 服务端、Linux 回归通过；不替代 Windows 实机验证 |
+| 7601 SP1 x64 和其他 Windows 构建目标 | 旧版测试机的 `schtasks.exe /Query` 报「无法加载列资源」。用户用兼容测试包 `0.1.1-rc.4`（`ab92282`）完成安装，手动启停、状态查询和重启自启正常。原机随后确认 `current` 和独立更新器均为 `0.1.1-rc.2`；`rc.4` 修复了计划任务注册，未替换此前已安装的程序。 | 安装和服务行为已获原机反馈；卸载、签名自动换版和回退仍待验收，其他 Windows 版本尚无端到端验收证据 |
+| 7601 更新任务自动触发 | 用户提供的任务计划程序截图显示任务每分钟重复；原机时间 2026-12-04 12:16:04 上次运行结果 `0x0`，下次计划为 12:17:04。 | 计划任务触发已验证；未验证签名下载、换版或失败回退 |
+| 正式发布门禁 | 尚未使用 GitHub 正式签名草稿在 Windows 验证。 | A14 未通过；不公开 Windows 包，不分配 Windows 稳定升级 |
+
+实机仍须核对补丁与可信 HTTPS，执行接入、权限拒绝、服务启停与重启自启、后台参数、定时签名更新、错签拒绝、失败回退、停止状态保持及卸载后配置保留。编译、测试签名和新版系统结果都不能替代 7601 验收。
+
+**A14 暂缓，不阻塞 Linux 和看板业务。** 当前没有独立的 7601 实机环境，业务机继续运行 `0.1.1-rc.2`，不升级、不卸载、不做故障注入。[主线 CI](https://github.com/mu-xiao-tan/t-one/actions/runs/47268773291) 已生成非公开 `agent-v0.1.1` 草稿，双包已用独立发布公钥验签；[隔离 HTTPS 检查](https://github.com/mu-xiao-tan/t-one/pull/7#issuecomment-7401813737) 通过，但不替代实机自动换版、回退和卸载验证。Windows 发布门禁保持不变；待有独立、可快照恢复的 7601 SP1 x64 虚机再补验。
+
 ## Linux 只读主机资源快照（P8）
 
 沿用[旧版监测统计口径](https://git.hndl.vip/mutan/service-resources/src/commit/fe1502587edd9a5276c24fc3d7724c30477e08f2/packages/app-plugin-service-resources/README.md#服务器监测)，只在服务器详情展示三个指标：
@@ -146,6 +167,7 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 **A15 · Linux 只读采集验收**：从隔离看板为一台 Linux 主机接入 Agent，对照实际 `/proc/stat`、`/proc/meminfo` 和 `df /` 检查三项数值；确认首次 CPU 暂不可用、下次心跳后可见，停止上报后旧数值明确标为过期，旧客户端继续在线，无权读该服务器的用户不能从接口获得数据。签名发版与设备升级另行放行。
 
 - **A15 · 隔离验收已通过，发布未执行**：Linux amd64 开发构建经 HTTPS 接入隔离 SQLite 看板。两组 Agent／系统交叉读数的最大差为 CPU 0.02、内存 0.09、根文件系统 0.00 个百分点（两位小数）。Chromium 在 1280、375、400 像素宽度检查了实际数值和采集上报时间；停止 Agent 后原样本标为「已过期」。用 `0.1.0` 源码构建的旧 Agent 在同一新版看板正常在线且无资源快照。服务端测试验证无权访问、撤销与重新接入、空快照不续期，SQLite 迁移通过应用、回滚和重应用。未切换公网预览、未发布签名包、未升级现有设备；发行版矩阵留待发版验收。
+- **合并最新主线后复验**：保留 Windows 两种构建的心跳协议，Windows 客户端不发送快照。Linux Agent 竞态测试、Windows 标准与兼容交叉构建、前后端类型检查及主机 Agent API、页面和迁移测试共 22 项通过。隔离 HTTPS 看板显示合并版 Linux Agent 的三项实测值；停止上报后保留末次值并标为「已过期」，旧 `0.1.0` 客户端继续在线且没有快照。未发版、未升级现有设备。
 
 ## 证据记录与最终放行
 

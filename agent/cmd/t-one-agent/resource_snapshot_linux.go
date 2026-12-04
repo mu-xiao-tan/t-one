@@ -109,7 +109,11 @@ type resourceSampler struct {
 }
 
 // sample 的结果只供本次同步心跳编码，不在不同心跳间保留或补发。
-func (s *resourceSampler) sample() *client.ResourceSnapshot {
+func (s *resourceSampler) sample(enabled bool) *client.ResourceSnapshot {
+	if !enabled {
+		s.previous = cpuTimes{}
+		return nil
+	}
 	var buf [4096]byte
 	line, _, _ := bytes.Cut(readProc("/proc/stat", buf[:]), []byte{'\n'})
 	current := cpuCounters(line)

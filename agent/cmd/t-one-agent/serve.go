@@ -5,47 +5,20 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
-	"syscall"
 	"time"
 
 	"github.com/mu-xiao-tan/t-one/agent/internal/client"
 )
-
-func notifyReady() error {
-	socket := os.Getenv("NOTIFY_SOCKET")
-	if socket == "" {
-		return errors.New("systemd 未提供就绪通知地址")
-	}
-	if socket[0] == '@' {
-		socket = "\x00" + socket[1:]
-	}
-	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: socket, Net: "unixgram"})
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	_, err = conn.Write([]byte("READY=1"))
-	return err
-}
 
 type acceptedPolicy struct {
 	Revision        int  `json:"revision"`
 	IntervalSeconds *int `json:"intervalSeconds"`
 }
 
-func isProcessRunning(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM
-}
-
-func (app application) serve(ctx context.Context) error {
+func (app application) serve(ctx context.Context, ready func() error) error {
 	id, err := app.paths.loadIdentity()
 	if err != nil {
 		return err
@@ -54,8 +27,7 @@ func (app application) serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// systemd associates RuntimeDirectory with the service account; foreground mode need not write it.
-	managed := os.Getenv("INVOCATION_ID") != "" && os.Getenv("RUNTIME_DIRECTORY") == app.paths.runtime
+	managed := ready != nil
 	// 重绑定时新设备的配置版本从零开始，不沿用前一个身份的覆盖值。
 	identityKey := sha256.Sum256([]byte(id.Server + "\x00" + id.Credential))
 	cache := filepath.Join(app.paths.state, fmt.Sprintf("policy-%x.json", identityKey))
@@ -86,8 +58,8 @@ func (app application) serve(ctx context.Context) error {
 	}
 	if managed {
 		defer os.Remove(app.paths.runtimeState())
-		if err := notifyReady(); err != nil {
-			return fmt.Errorf("无法通知 systemd 服务已就绪：%w", err)
+		if err := ready(); err != nil {
+			return err
 		}
 	}
 	backoff := time.Duration(0)
@@ -105,9 +77,7 @@ func (app application) serve(ctx context.Context) error {
 			Version: app.version, OS: runtime.GOOS, Arch: runtime.GOARCH, Build: app.build,
 			AppliedRevision: state.Revision, IntervalSeconds: state.IntervalSeconds,
 		}
-		if acceptsSnapshot {
-			beat.ResourceSnapshot = sampler.sample()
-		}
+		beat.ResourceSnapshot = sampler.sample(acceptsSnapshot)
 		response, err := app.transport.Heartbeat(ctx, id.Server, id.Credential, beat)
 		if err == nil {
 			if response.Revision < 0 || (response.IntervalSeconds != nil && !validInterval(*response.IntervalSeconds)) {
@@ -123,9 +93,6 @@ func (app application) serve(ctx context.Context) error {
 		}
 		// 连接故障或服务端回滚后，先恢复兼容心跳，再重新确认采集能力。
 		acceptsSnapshot = err == nil && response.AcceptsResourceSnapshot
-		if !acceptsSnapshot {
-			sampler.previous = cpuTimes{}
-		}
 		if err != nil && ctx.Err() == nil {
 			if backoff == 0 {
 				backoff = 5 * time.Second
