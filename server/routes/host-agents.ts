@@ -87,7 +87,7 @@ export default defineApiRoutes((app: Application) => {
     return c.json({ data: { ok: true } });
   });
   router.post('/hostAgents/v1/monitoring', noStore, deviceTimeout, bearer, monitoringBody, describeRoute({
-    tags, operationId: 'reportHostAgentMonitoring', summary: 'Persist a bound Linux Agent monitoring batch',
+    tags, operationId: 'reportHostAgentMonitoring', summary: 'Persist a bound host Agent monitoring batch',
     description: 'Requires a device Bearer credential. Exact batch replays are acknowledged after commit without writing or refreshing heartbeat.',
     security: [], responses: { '200': dataResponse(ok), '400': apiErrorResponse(400), '409': apiErrorResponse(409), ...deviceErrors },
   }), apiValidator('json', monitoringBatch), async (c) => {
@@ -233,7 +233,7 @@ export default defineApiRoutes((app: Application) => {
     return c.json({ data });
   });
   router.put('/hostAgents/:serverId/monitoring', ...browser, requireAccess('configure'), monitoringBody, describeRoute({
-    tags, operationId: 'configureHostAgentMonitoring', summary: 'Set scoped monitoring configuration for a Linux Agent',
+    tags, operationId: 'configureHostAgentMonitoring', summary: 'Set scoped monitoring configuration for a host Agent',
     responses: { '200': dataResponse(monitoringPolicy), ...mutationErrors },
   }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', monitoringInput), async (c) => {
     const { serverId } = c.req.valid('param');

@@ -24,7 +24,7 @@ export default function AgentOverviewPage() {
   const [write, setWrite] = useState<'busy' | 'error'>();
   const removingRef = useRef(false);
   const servers = bound.servers;
-  const chartServers = servers?.filter(({ os }) => os === 'linux');
+  const chartServers = servers?.filter(({ os }) => os === 'linux' || os === 'windows');
   const atLimit = preferences.charts.length >= chartLimit;
   const canAdd = view.can && preferences.loaded && !atLimit && Boolean(chartServers?.length);
 

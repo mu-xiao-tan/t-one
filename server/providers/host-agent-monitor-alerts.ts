@@ -121,7 +121,7 @@ function offlineAfter(intervalSeconds: number) {
   return intervalSeconds * 1_000 * requiredObservations;
 }
 
-/** Call only once the active Linux binding has accepted the heartbeat, in that same transaction. */
+/** 仅在有效绑定成功接收心跳后，在同一事务内调用。 */
 export async function recordMonitoringHeartbeat(tx: DatabaseConnection,
   { serverId, bindingId, receivedAt, previousLastSeen, previousIntervalSeconds }: BindingKey & {
     receivedAt: number; previousLastSeen: string | Date | null; previousIntervalSeconds: number | null;
@@ -152,7 +152,7 @@ export async function scanMonitoringAlerts(db: DatabaseManager, now: number) {
     const candidates = await db.query().selectFrom(`${liveCollection} as live`)
       .innerJoin(`${bindingCollection} as binding`, 'live.bindingId', 'binding.id')
       .leftJoin(`${states} as alert`, (join) => join.onRef('alert.bindingId', '=', 'binding.id').on('alert.key', '=', 'offline'))
-      .where('binding.status', '=', 'active').where('binding.os', '=', 'linux')
+      .where('binding.status', '=', 'active')
       .whereRef('binding.activeServerId', '=', 'live.serverId').where('binding.effectiveIntervalSeconds', '>', 0)
       .where('binding.lastSeen', '<=', new Date(now - offlineAfter(5)).toISOString())
       .where((eb) => eb.or([eb('alert.state', 'is', null), eb('alert.state', '=', 'normal'), eb('alert.streak', '!=', 0)]))
@@ -164,7 +164,7 @@ export async function scanMonitoringAlerts(db: DatabaseManager, now: number) {
       await db.transaction(async (tx) => {
         // Claim the same row heartbeat/revocation writes. A newer receipt, replacement, or revoke invalidates the scan.
         const claimed = await tx.query.updateTable(bindingCollection).set({ lastSeen }).where('id', '=', bindingId)
-          .where('activeServerId', '=', serverId).where('status', '=', 'active').where('os', '=', 'linux')
+          .where('activeServerId', '=', serverId).where('status', '=', 'active')
           .where('lastSeen', '=', lastSeen).where('effectiveIntervalSeconds', '=', effectiveIntervalSeconds).execute();
         if (!claimed.updatedCount) return;
         const prior = await offlineState(tx, bindingId);

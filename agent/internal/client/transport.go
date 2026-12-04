@@ -143,7 +143,7 @@ func (t *Transport) Heartbeat(ctx context.Context, server, credential string, pa
 		Monitoring json.RawMessage `json:"monitoring"`
 	}](ctx, t, server, "heartbeat", credential, payload)
 	// An absent (old server) or malformed extension must not change heartbeat behavior.
-	if err == nil && payload.OS == "linux" && len(data.Monitoring) != 0 {
+	if err == nil && len(data.Monitoring) != 0 {
 		var policy *MonitoringPolicy
 		if json.Unmarshal(data.Monitoring, &policy) == nil && policy != nil && policy.valid() {
 			data.Policy.Monitoring = policy

@@ -18,7 +18,7 @@ const hostAgents: HostAgentsLocale = {
     noMonitoring: '此 Agent 尚不提供监控采样，可在健康状态查看心跳。',
     noOperations: '你没有这台服务器的 Agent 管理或操作记录查看权限。',
     overviewHint: '添加自己常看的资源趋势图。配置随账号同步，不影响其他用户。',
-    noCharts: '尚未添加图表。', noChartServers: '没有已绑定并支持资源采集的 Linux 服务器可供选择。',
+    noCharts: '尚未添加图表。', noChartServers: '没有已绑定且已上报受支持操作系统的服务器可供选择。',
     addChart: '添加图表', editChart: '编辑图表', removeChart: '移除图表', chartActions: '{{chart}} 的图表操作',
     metric: '指标', chartTitle: '{{server}} · {{metric}}', chartUnavailable: '此图表的服务器已解绑或不在你的访问范围内。',
     chartMissing: '此图表不存在或已被移除。', chartLimit: '概览最多可保存 {{count}} 张图表。',
@@ -34,7 +34,8 @@ const hostAgents: HostAgentsLocale = {
     noSample: '尚未收到资源采集数据。',
   },
   monitoring: {
-    title: 'Linux 监控',
+    title: '主机监控',
+    storageUsage: '系统卷／根文件系统使用率',
     range: '历史范围',
     days_one: '最近 {{count}} 天',
     days_other: '最近 {{count}} 天',
@@ -78,7 +79,7 @@ const hostAgents: HostAgentsLocale = {
     eventProbe: 'HTTPS 探测：{{url}}',
     eventState: { fault: '故障', recovered: '已恢复' },
     policy: {
-      title: 'Linux 监控策略',
+      title: '主机监控策略',
       revision: '已保存修订 {{revision}}',
       applied: 'Agent 已上报此修订',
       awaiting: '等待 Agent 上报',
@@ -88,7 +89,7 @@ const hostAgents: HostAgentsLocale = {
       save: '保存监控策略',
       processNames: {
         label: '进程名称',
-        hint: '每行填写一个完整的进程名，区分大小写，最多 16 个。',
+        hint: '每行填写一个完整的进程名，区分大小写，最多 16 个。Windows 进程名需包含 .exe。',
         invalid: '最多填写 16 个不同的名称，每个最多 64 个 UTF-8 字节，且不能包含控制字符。',
       },
       probeUrls: {
@@ -237,7 +238,7 @@ const hostAgents: HostAgentsLocale = {
   },
   actions: {
     bind: { title: '接入或撤销', description: '为可操作的服务器创建接入邀请或撤销 Agent 接入。' },
-    configure: { title: '配置', description: '管理有权操作的服务器的心跳间隔和 Linux 监控策略。' },
+    configure: { title: '配置', description: '管理有权操作的服务器的心跳间隔和监控策略。' },
     update: { title: '管理更新', description: '为可操作的服务器指定正式更新目标或暂停自动更新。' },
     history: { title: '查看操作记录', description: '查看可操作服务器的 Agent 接入、配置和更新记录。' },
   },

@@ -108,6 +108,8 @@ type resourceSampler struct {
 	snapshot client.ResourceSnapshot
 }
 
+func (s *resourceSampler) monitorSample() *client.ResourceSnapshot { return s.sample(true) }
+
 // sample 的结果只供本次同步心跳编码，不在不同心跳间保留或补发。
 func (s *resourceSampler) sample(enabled bool) *client.ResourceSnapshot {
 	if !enabled {

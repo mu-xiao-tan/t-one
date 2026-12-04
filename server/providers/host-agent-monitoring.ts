@@ -80,7 +80,7 @@ export async function readMonitoring(tx: DatabaseConnection, serverId: string, b
   const bindingId = binding?.id ?? null;
   const [policy, observation, historical, occurrences] = await Promise.all([
     monitoringPolicyFor(tx, serverId),
-    binding?.status === 'active' && binding.os === 'linux'
+    binding?.status === 'active' && binding.os
       ? tx.repository<LiveRow>(liveRows).findOne({ filter: { bindingId: binding.id } }) : undefined,
     monitoringHistory(tx, serverId, bindingId, days, now),
     bindingId ? tx.query.selectFrom(events).select(['id', 'key', 'state', 'at']).where('serverId', '=', serverId)

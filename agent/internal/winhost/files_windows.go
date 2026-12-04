@@ -113,6 +113,85 @@ func ValidateFile(path string, access Access) error {
 	return file.Close()
 }
 
+// OpenOwnedRuntimeRead opens service-owned content under a checked writable directory.
+func OpenOwnedRuntimeRead(path string) (*os.File, error) {
+	return openRuntimeFile(path, windows.FILE_GENERIC_READ, shareAll, windows.FILE_OPEN, nil, true)
+}
+
+// OpenOwnedRuntimeLock opens a file without share-delete so a held lock cannot
+// be replaced. The caller must acquire a kernel lock before using the spool.
+func OpenOwnedRuntimeLock(path string, create bool) (*os.File, error) {
+	disposition := uint32(windows.FILE_OPEN)
+	var security *windows.SECURITY_DESCRIPTOR
+	if create {
+		var err error
+		security, err = runtimeFileSecurity()
+		if err != nil {
+			return nil, err
+		}
+		disposition = windows.FILE_OPEN_IF
+	}
+	return openRuntimeFile(path, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, disposition, security, true)
+}
+
+// CreateOwnedRuntimeTemp creates a unique file with a trusted owner and the
+// state directory's inherited DACL before content is written.
+func CreateOwnedRuntimeTemp(dir, prefix string) (*os.File, error) {
+	security, err := runtimeFileSecurity()
+	if err != nil {
+		return nil, err
+	}
+	return openRuntimeFile(filepath.Join(dir, prefix+rand.Text()), windows.FILE_GENERIC_WRITE|windows.READ_CONTROL,
+		shareAll, windows.FILE_CREATE, security, true)
+}
+
+var runtimeFileSecurity = sync.OnceValues(func() (*windows.SECURITY_DESCRIPTOR, error) {
+	// SCM marks the dedicated service SID SE_GROUP_OWNER. Assigning it at creation
+	// avoids granting implicit WRITE_DAC to every process running as LocalService.
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
+		return nil, err
+	}
+	defer token.Close()
+	groups, err := token.GetTokenGroups()
+	if err != nil {
+		return nil, err
+	}
+	owner, err := windows.StringToSid(agentSID())
+	if err != nil {
+		return nil, err
+	}
+	var serviceOwner, adminOwner bool
+	for _, group := range groups.AllGroups() {
+		if group.Attributes&windows.SE_GROUP_OWNER == 0 {
+			continue
+		}
+		if group.Sid.Equals(owner) {
+			serviceOwner = true
+			break
+		}
+		adminOwner = adminOwner || group.Sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)
+	}
+	if !serviceOwner {
+		owner, err = privilegedOwner()
+		if err != nil {
+			return nil, err
+		}
+		if !adminOwner && !owner.IsWellKnown(windows.WinLocalSystemSid) {
+			return nil, errors.New("缺少创建 Agent 受保护状态文件所需的所有者 SID")
+		}
+	}
+	security, err := windows.NewSecurityDescriptor()
+	if err != nil {
+		return nil, err
+	}
+	if err := security.SetOwner(owner, false); err != nil {
+		return nil, err
+	}
+	return security, nil
+})
+
 // CreateProtectedTemp 在已验证的目录内创建独占临时文件，写入前即有最终所有者和 DACL。
 func CreateProtectedTemp(dir, prefix string, access Access) (*os.File, error) {
 	attrs, err := protectedAttributes(access, false)

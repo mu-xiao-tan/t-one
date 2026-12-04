@@ -18,7 +18,7 @@ const hostAgents = {
     noMonitoring: 'This Agent does not provide monitoring samples yet. Its heartbeat is available on the Health page.',
     noOperations: 'You do not have permission to manage this Agent or read its activity.',
     overviewHint: 'Add the resource trends you want to follow. Your choices are saved to your account.',
-    noCharts: 'No charts added yet.', noChartServers: 'No bound Linux servers support resource collection.',
+    noCharts: 'No charts added yet.', noChartServers: 'No bound servers have reported a supported operating system.',
     addChart: 'Add chart', editChart: 'Edit chart', removeChart: 'Remove chart', chartActions: 'Chart actions for {{chart}}',
     metric: 'Metric', chartTitle: '{{server}} · {{metric}}', chartUnavailable: 'This chart’s server is no longer bound or accessible to you.',
     chartMissing: 'This chart does not exist or was removed.', chartLimit: 'The overview can store up to {{count}} charts.',
@@ -34,7 +34,8 @@ const hostAgents = {
     noSample: 'No resource sample reported yet.',
   },
   monitoring: {
-    title: 'Linux monitoring',
+    title: 'Host monitoring',
+    storageUsage: 'System volume / root filesystem usage',
     range: 'History range',
     days_one: 'Last {{count}} day',
     days_other: 'Last {{count}} days',
@@ -78,7 +79,7 @@ const hostAgents = {
     eventProbe: 'HTTPS probe: {{url}}',
     eventState: { fault: 'Fault', recovered: 'Recovered' },
     policy: {
-      title: 'Linux monitoring policy',
+      title: 'Host monitoring policy',
       revision: 'Saved revision {{revision}}',
       applied: 'Reported by Agent',
       awaiting: 'Awaiting Agent report',
@@ -88,7 +89,7 @@ const hostAgents = {
       save: 'Save monitoring policy',
       processNames: {
         label: 'Process names',
-        hint: 'One exact, case-sensitive process name per line; up to 16.',
+        hint: 'One exact, case-sensitive process name per line; up to 16. On Windows, include the .exe extension.',
         invalid: 'Enter up to 16 distinct names, each at most 64 UTF-8 bytes and without control characters.',
       },
       probeUrls: {
@@ -237,7 +238,7 @@ const hostAgents = {
   },
   actions: {
     bind: { title: 'Bind or revoke', description: 'Issue invitations or revoke Agent access on permitted servers.' },
-    configure: { title: 'Configure', description: 'Manage heartbeat intervals and Linux monitoring policies on permitted servers.' },
+    configure: { title: 'Configure', description: 'Manage heartbeat intervals and monitoring policies on permitted servers.' },
     update: { title: 'Manage updates', description: 'Assign a stable update target or pause automatic updates on permitted servers.' },
     history: { title: 'View activity', description: 'Review Agent binding, configuration, and update events on permitted servers.' },
   },

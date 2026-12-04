@@ -65,7 +65,8 @@ func TestMonitoringNegotiationNeverChangesTheHeartbeatRequest(t *testing.T) {
 		{"legacy strict server", "linux", ``, false},
 		{"monitoring-capable Linux", "linux", `,"monitoring":{"revision":7,"processNames":[],"probeUrls":[],"thresholds":{"cpu":null,"memory":null,"disk":null},"notify":false}`, true},
 		{"malformed extension", "linux", `,"monitoring":{"revision":"bad"}`, false},
-		{"Windows ignores it", "windows", `,"monitoring":{"revision":7,"processNames":[],"probeUrls":[]}`, false},
+		{"legacy strict server for Windows", "windows", ``, false},
+		{"monitoring-capable Windows", "windows", `,"monitoring":{"revision":7,"processNames":["notepad.exe"],"probeUrls":[],"thresholds":{"cpu":null,"memory":null,"disk":null},"notify":false}`, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

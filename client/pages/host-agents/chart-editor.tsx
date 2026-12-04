@@ -28,7 +28,7 @@ export default function AgentChartEditor() {
   }>();
   const title = t(chartId ? 'hostAgents.workspace.editChart' : 'hostAgents.workspace.addChart');
   const chart = preferences.charts.find(({ id }) => id === chartId);
-  const servers = bound.servers?.filter(({ os }) => os === 'linux');
+  const servers = bound.servers?.filter(({ os }) => os === 'linux' || os === 'windows');
   let body;
   if (!view.can) body = <AccessFeedback access={view} />;
   else if (!servers) body = <ReadFeedback error={bound.error} retry={bound.reload} identity={bound.path} />;

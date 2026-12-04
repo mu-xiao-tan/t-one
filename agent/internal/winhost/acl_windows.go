@@ -124,6 +124,10 @@ func checkedACE(acl *windows.ACL, i uint32) (*windows.ACCESS_ALLOWED_ACE, error)
 }
 
 func checkACL(handle windows.Handle, access Access, dir bool) error {
+	return checkFileACL(handle, access, dir, false)
+}
+
+func checkFileACL(handle windows.Handle, access Access, dir, runtimeOwner bool) error {
 	if access > ServiceWrite {
 		return errors.New("无效的 Agent 存储访问策略")
 	}
@@ -135,8 +139,12 @@ func checkACL(handle windows.Handle, access Access, dir bool) error {
 	if err != nil {
 		return err
 	}
-	if !trustedOwner(owner) || dir && control&windows.SE_DACL_PROTECTED == 0 {
+	ownerOK := trustedOwner(owner) || runtimeOwner && owner.String() == agentSID()
+	if !ownerOK || dir && control&windows.SE_DACL_PROTECTED == 0 {
 		return errors.New("Agent 存储的所有者或 DACL 继承保护不符合要求")
+	}
+	if runtimeOwner && control&windows.SE_DACL_PROTECTED != 0 {
+		return errors.New("Agent 状态文件的 DACL 必须继承自其服务目录")
 	}
 
 	wantFlags := uint8(0)
@@ -151,6 +159,9 @@ func checkACL(handle windows.Handle, access Access, dir bool) error {
 			return err
 		}
 		flags := ace.Header.AceFlags
+		if runtimeOwner && flags&windows.INHERITED_ACE == 0 {
+			return errors.New("Agent 状态文件存在非继承的权限条目")
+		}
 		if !dir {
 			flags &^= windows.INHERITED_ACE
 		}
@@ -183,6 +194,10 @@ func ValidateDir(path string, access Access) error { return checkedDir(path, acc
 
 // OpenRuntimeRead 从已验证的服务目录句柄相对打开文件，避免在检查后重新解析可写目录。
 func OpenRuntimeRead(path string) (*os.File, error) {
+	return openRuntimeFile(path, windows.FILE_GENERIC_READ, shareAll, windows.FILE_OPEN, nil, false)
+}
+
+func openRuntimeFile(path string, access, sharing, disposition uint32, security *windows.SECURITY_DESCRIPTOR, owned bool) (*os.File, error) {
 	dir, base := filepath.Split(path)
 	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `:\/`) {
 		return nil, &os.PathError{Op: "打开 Agent 状态文件", Path: path, Err: windows.ERROR_INVALID_NAME}
@@ -196,12 +211,12 @@ func OpenRuntimeRead(path string) (*os.File, error) {
 	if err != nil {
 		return nil, &os.PathError{Op: "打开 Agent 状态文件", Path: path, Err: err}
 	}
-	attrs := windows.OBJECT_ATTRIBUTES{RootDirectory: handle, ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE}
+	attrs := windows.OBJECT_ATTRIBUTES{RootDirectory: handle, ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE, SecurityDescriptor: security}
 	attrs.Length = uint32(unsafe.Sizeof(attrs))
 	var file windows.Handle
 	var status windows.IO_STATUS_BLOCK
-	err = windows.NtCreateFile(&file, windows.FILE_GENERIC_READ, &attrs, &status, nil, 0, shareAll,
-		windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	err = windows.NtCreateFile(&file, access, &attrs, &status, nil, 0, sharing,
+		disposition, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	if err != nil {
 		if status, ok := err.(windows.NTStatus); ok {
 			err = status.Errno()
@@ -211,6 +226,12 @@ func OpenRuntimeRead(path string) (*os.File, error) {
 	if err := inspectHandle(file, false); err != nil {
 		windows.CloseHandle(file)
 		return nil, &os.PathError{Op: "检查 Agent 状态文件", Path: path, Err: err}
+	}
+	if owned {
+		if err := checkFileACL(file, ServiceWrite, false, true); err != nil {
+			windows.CloseHandle(file)
+			return nil, &os.PathError{Op: "检查 Agent 状态文件权限", Path: path, Err: err}
+		}
 	}
 	return os.NewFile(uintptr(file), path), nil
 }
