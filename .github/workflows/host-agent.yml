@@ -91,12 +91,7 @@ jobs:
         working-directory: agent
         run: |
           bash ./release.sh "$TAG" "$RUNNER_TEMP/agent-release" linux standard go
-          # Windows 资产仅进入稳定草稿；通过 A14 前不公开任何 Windows 包。
-          if [[ "$TAG" != *-rc.* ]]; then
-            compat=$(bash ./setup-go-compat.sh "$RUNNER_TEMP/go-compat")
-            bash ./release.sh "$TAG" "$RUNNER_TEMP/agent-release" windows standard go
-            bash ./release.sh "$TAG" "$RUNNER_TEMP/agent-release" windows compat "$compat"
-          fi
+          # Windows 构建仍在 CI 验证；A14 放行前不把它们加入新的发布资产。
       - name: 上传发布资产并保留稳定版草稿
         env:
           TAG: ${{ github.ref_name }}
