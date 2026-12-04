@@ -4,11 +4,15 @@ import { useState } from 'react';
 import { announceDataChange } from '#hooks/use-data-changes';
 import { hostAgentPath, type HostAgent, type WithData } from './model.js';
 
-export function useAgentMutation<Input>(serverId: string, action: 'revoke' | 'config' | 'update') {
+export function useAgentMutation<Input, Output = HostAgent>(
+  serverId: string,
+  action: 'revoke' | 'config' | 'update' | 'monitoring',
+) {
   const api = useApiClient();
   const { runtime } = useClientApplication();
   const { session } = useAuthentication();
   const path = hostAgentPath(serverId);
+  const scope = action === 'monitoring' ? `${path}/monitoring/policy` : path;
   const submission = useSubmission({ scope: `${runtime.basename}:${session?.user.id}:${path}:${action}` });
   const [error, setError] = useState<unknown>();
   const [attempt, setAttempt] = useState<{ readonly input: Input }>();
@@ -19,7 +23,7 @@ export function useAgentMutation<Input>(serverId: string, action: 'revoke' | 'co
     try {
       const result = await submission.run(input, (key, signal, snapshot) => {
         setAttempt({ input: snapshot });
-        return api.request<WithData<HostAgent>, Input>({
+        return api.request<WithData<Output>, Input>({
           path: `${path}/${action}`,
           method: action === 'revoke' ? 'POST' : 'PUT',
           json: snapshot,
@@ -28,12 +32,12 @@ export function useAgentMutation<Input>(serverId: string, action: 'revoke' | 'co
         });
       });
       if (result) {
-        announceDataChange({ scopes: [path], results: { [path]: result } });
+        announceDataChange({ scopes: [scope], results: { [scope]: result } });
         return result.data;
       }
     } catch (failure) {
       setError(failure);
-      announceDataChange({ scopes: [path] });
+      announceDataChange({ scopes: [scope] });
     }
     return undefined;
   }

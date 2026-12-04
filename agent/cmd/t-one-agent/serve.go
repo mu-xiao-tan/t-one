@@ -62,6 +62,12 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 			return err
 		}
 	}
+	var setMonitoring func(*client.MonitoringPolicy)
+	if managed {
+		var stopMonitoring func()
+		setMonitoring, stopMonitoring = app.startMonitoring(ctx, id, identityKey)
+		defer stopMonitoring()
+	}
 	backoff := time.Duration(0)
 	var sampler resourceSampler
 	acceptsSnapshot := false
@@ -79,6 +85,14 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 		}
 		beat.ResourceSnapshot = sampler.sample(acceptsSnapshot)
 		response, err := app.transport.Heartbeat(ctx, id.Server, id.Credential, beat)
+		if setMonitoring != nil {
+			var rejected *client.HTTPError
+			if err == nil {
+				setMonitoring(response.Monitoring)
+			} else if errors.As(err, &rejected) && (rejected.Status == 401 || rejected.Status == 403) {
+				setMonitoring(nil)
+			}
+		}
 		if err == nil {
 			if response.Revision < 0 || (response.IntervalSeconds != nil && !validInterval(*response.IntervalSeconds)) {
 				err = errors.New("后台配置无效，保留最后有效值")

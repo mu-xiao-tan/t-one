@@ -40,6 +40,7 @@ export interface HostAgent extends AgentSummary {
   readonly build: string | null;
   readonly config: AgentConfiguration;
   readonly update: AgentUpdate | null;
+  readonly monitoringSupported?: boolean;
   readonly resourceSnapshot?: {
     readonly cpuPercent: number | null;
     readonly memoryPercent: number | null;

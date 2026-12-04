@@ -4,6 +4,7 @@ import {
   invitePattern, maxConfigRevision, reportedVersionPattern, stableVersionPattern, states,
 } from '../providers/host-agent-state.js';
 import { inventoryIdPattern } from '../providers/inventory-validation.js';
+import { monitoringPolicy } from './host-agent-monitoring-schemas.js';
 
 const id = z.string().regex(inventoryIdPattern);
 const intervalSeconds = z.number().int().min(5).max(3600);
@@ -52,9 +53,11 @@ export const targetResponse = z.object({ id, version: stableVersion });
 export const policyResponse = z.object({ update: targetResponse.nullable() });
 export const heartbeatResponse = policyResponse.extend({
   revision, intervalSeconds: intervalSeconds.nullable(), acceptsResourceSnapshot: z.literal(true),
+  monitoring: monitoringPolicy.optional(),
 });
 export const detailResponse = summaryResponse.extend({
   serverId: id, os: z.string().nullable(), arch: z.string().nullable(), build: z.string().nullable(),
+  monitoringSupported: z.literal(true).optional(),
   inviteExpiresAt: timestamp.nullable(),
   resourceSnapshot: resourceSnapshot.extend({ reportedAt: timestamp, stale: z.boolean() }).nullable(),
   config: z.object({ revision, intervalSeconds: intervalSeconds.nullable(), appliedRevision: revision.nullable(), effectiveIntervalSeconds: intervalSeconds.nullable() }),

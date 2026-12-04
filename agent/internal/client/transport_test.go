@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -53,5 +54,69 @@ func TestAuthenticatedHeartbeatReadsBoundedResponse(t *testing.T) {
 	policy, err := transport.Heartbeat(context.Background(), server.URL+"/main", token, client.Heartbeat{Version: "0.1.0", OS: "linux", Arch: "amd64", Build: "standard", AppliedRevision: 1, IntervalSeconds: 30})
 	if err != nil || policy.Revision != 2 || policy.IntervalSeconds == nil || *policy.IntervalSeconds != 15 {
 		t.Fatalf("device could not apply assigned 15s policy: %+v %v", policy, err)
+	}
+}
+
+func TestMonitoringNegotiationNeverChangesTheHeartbeatRequest(t *testing.T) {
+	for _, tt := range []struct {
+		name, os, suffix string
+		want             bool
+	}{
+		{"legacy strict server", "linux", ``, false},
+		{"monitoring-capable Linux", "linux", `,"monitoring":{"revision":7,"processNames":[],"probeUrls":[],"thresholds":{"cpu":null,"memory":null,"disk":null},"notify":false}`, true},
+		{"malformed extension", "linux", `,"monitoring":{"revision":"bad"}`, false},
+		{"Windows ignores it", "windows", `,"monitoring":{"revision":7,"processNames":[],"probeUrls":[]}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request client.Heartbeat
+				decoder := json.NewDecoder(r.Body)
+				decoder.DisallowUnknownFields()
+				if err := decoder.Decode(&request); err != nil || request.OS != tt.os || request.AppliedRevision != 1 || request.ResourceSnapshot != nil {
+					t.Errorf("unexpected heartbeat request: %+v, %v", request, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				fmt.Fprintf(w, `{"data":{"revision":2,"intervalSeconds":30,"update":null%s}}`, tt.suffix)
+			}))
+			defer server.Close()
+			transport := client.Transport{Client: server.Client()}
+			policy, err := transport.Heartbeat(context.Background(), server.URL, "test-device", client.Heartbeat{Version: "0.1.0", OS: tt.os, Arch: "amd64", Build: "standard", AppliedRevision: 1, IntervalSeconds: 30})
+			if err != nil || policy.Revision != 2 || (policy.Monitoring != nil) != tt.want || (tt.want && policy.Monitoring.Revision != 7) {
+				t.Fatalf("heartbeat result = %+v err=%v, monitoring wanted=%v", policy, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestMonitoringReportRequiresExplicit200Acknowledgement(t *testing.T) {
+	for _, tt := range []struct {
+		status int
+		body   string
+		acked  bool
+	}{
+		{200, `{"data":{"ok":true}}`, true},
+		{201, `{"data":{"ok":true}}`, false},
+		{200, `{"data":{"ok":false}}`, false},
+		{200, `{"data":{"ok":"true"}}`, false},
+		{500, `{"data":{"ok":true}}`, false},
+	} {
+		t.Run(fmt.Sprintf("%d %s", tt.status, tt.body), func(t *testing.T) {
+			const body = `{"id":"b17cb08c-f895-4124-b68f-b06ab282afb4","samples":[{"at":1800000000000,"cpuPercent":null,"memoryPercent":null,"rootDiskPercent":null}]}`
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got, err := io.ReadAll(r.Body)
+				if r.Method != http.MethodPost || r.URL.Path != "/base/api/hostAgents/v1/monitoring" || r.Header.Get("Authorization") != "Bearer test-device" || err != nil || string(got) != body {
+					t.Errorf("wrong monitoring submission: %s %s %s, %v", r.Method, r.URL.Path, got, err)
+				}
+				w.WriteHeader(tt.status)
+				fmt.Fprint(w, tt.body)
+			}))
+			defer server.Close()
+			transport := client.Transport{Client: server.Client()}
+			err := transport.ReportMonitoring(context.Background(), server.URL+"/base", "test-device", client.MonitoringReport{ID: "b17cb08c-f895-4124-b68f-b06ab282afb4", Samples: []client.MonitoringSample{{At: 1_800_000_000_000}}})
+			if (err == nil) != tt.acked {
+				t.Fatalf("acked = %v, want %v; %v", err == nil, tt.acked, err)
+			}
+		})
 	}
 }

@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { isUniqueConstraintViolation, type DatabaseConnection, type DatabaseManager } from '@nocobase/db';
 import { createRepositoryLifecycleStore, lifecycleDescriptionView, LifecycleRuntime, type LifecycleActor } from '@nocobase/lifecycle';
 import { bindingCollection, bindingLifecycle, updateCollection, updateLifecycle } from './host-agent-lifecycles.js';
+import type { MonitoringBatch, MonitoringInput } from '../routes/host-agent-monitoring-schemas.js';
+import { recordMonitoringHeartbeat } from './host-agent-monitor-alerts.js';
+import { monitoringPolicyFor, readMonitoring, setMonitoringPolicy, storeMonitoring } from './host-agent-monitoring.js';
 import {
   agentError, auditCollection, digest, invalidCredential, inviteLifetimeMs,
   maxConfigRevision, secret, summarize, targetCollection, type Audit, type AuditAction, type Binding,
@@ -117,6 +120,7 @@ export default class HostAgents {
     const status = unconfirmed || overdue ? 'unknown' : update?.status;
     return {
       serverId, ...summary, os: binding?.os ?? null, arch: binding?.arch ?? null, build: binding?.build ?? null,
+      ...(binding?.status === 'active' && binding.os === 'linux' && { monitoringSupported: true as const }),
       inviteExpiresAt: binding?.status === 'invited' && Date.parse(binding.inviteExpiresAt) > now ? binding.inviteExpiresAt : null,
       resourceSnapshot: binding?.status === 'active' && binding.resourceReportedAt && binding.resourceExpiresAt ? {
         cpuPercent: binding.resourceCpuPercent, memoryPercent: binding.resourceMemoryPercent, rootDiskPercent: binding.resourceRootDiskPercent,
@@ -259,11 +263,44 @@ export default class HostAgents {
         .where((eb) => eb.or([eb('appliedRevision', 'is', null), eb('appliedRevision', '<=', appliedRevision)]))
         .execute();
       if (!updatedCount && !(await bindings(tx).exists({ filter: { id: binding.id, credentialDigest, status: 'active' } }))) throw invalidCredential();
+      if (updatedCount && os === 'linux') await recordMonitoringHeartbeat(tx, {
+        serverId: target.serverId, bindingId: binding.id, receivedAt,
+        previousLastSeen: binding.lastSeen, previousIntervalSeconds: binding.effectiveIntervalSeconds,
+      });
       return {
         revision: target.revision, intervalSeconds: target.intervalSeconds, update: await this.offer(tx, target, binding.id),
         acceptsResourceSnapshot: true,
+        ...(os === 'linux' && { monitoring: await monitoringPolicyFor(tx, target.serverId) }),
       };
     });
+  }
+
+  async reportMonitoring(credential: string, batch: MonitoringBatch) {
+    const now = Date.now();
+    await this.db.transaction(async (tx) => {
+      const { binding, target } = await this.authenticate(tx, credential);
+      if (binding.os !== 'linux') throw invalidCredential();
+      await this.claim(tx, target);
+      await storeMonitoring(tx, binding, batch, now);
+    });
+  }
+
+  async monitoring(serverId: string, days: number) {
+    return this.db.transaction(async (tx) => {
+      const target = await targetFor(tx, serverId);
+      const binding = await bindingFor(tx, target?.bindingId);
+      return readMonitoring(tx, serverId, binding, days, Date.now());
+    });
+  }
+
+  async configureMonitoring(tx: DatabaseConnection, serverId: string, input: MonitoringInput) {
+    const target = await targetFor(tx, serverId);
+    const binding = await bindingFor(tx, target?.bindingId);
+    if (!target || binding?.status !== 'active' || binding.os !== 'linux') {
+      throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_MONITORING_UNAVAILABLE', 'Monitoring requires an active Linux host Agent.');
+    }
+    await this.claim(tx, target);
+    return setMonitoringPolicy(tx, serverId, input);
   }
 
   async result(credential: string, report: ResultReport) {

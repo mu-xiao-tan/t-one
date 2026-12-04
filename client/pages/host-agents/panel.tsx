@@ -11,6 +11,8 @@ import { ReadFeedback } from '../inventory/feedback.js';
 import { AgentBinding } from './binding.js';
 import { ConfigurationForm, UpdateForm } from './management.js';
 import { AgentHistoryList } from './history.js';
+import { AgentMonitoring } from './monitoring.js';
+import { AgentMonitoringPolicy } from './monitoring-policy.js';
 import { hostAgentPath, hostAgentResourceId, hostAgentSettingsPath, runningBinding, useAgentRefresh, type AgentConfiguration, type HostAgent, type WithData } from './model.js';
 import { AgentStamp, AgentStateBadge, AgentUpdateBadge } from './status.js';
 
@@ -28,21 +30,28 @@ function AgentPanelContent({ serverId, management }: { readonly serverId: string
   const accessDenied = read.error instanceof ApiClientError && [401, 403, 404].includes(read.error.status);
   useAgentRefresh(!accessDenied, read.reload, 15_000);
   const agent = accessDenied ? undefined : read.data?.data;
+  const monitoring = agent?.monitoringSupported && agent.os === 'linux' && runningBinding(agent);
   return (
     <section aria-labelledby={agent ? headingId : undefined} className={management ? 'space-y-4' : 'space-y-4 border-t pt-4'}>
       {agent ? <h3 id={headingId} className='text-base font-medium'>{t('hostAgents.title')}</h3> : null}
       {read.error ? <ReadFeedback identity={path} error={read.error} retry={read.reload} /> : !agent ? <Loading className='min-h-16' identity={path} /> : null}
       {agent ? <div className='space-y-4' inert={Boolean(read.error)}>
         <AgentSnapshot agent={agent} />
-        {!management && agent.os === 'linux' && runningBinding(agent) ? <ResourceSnapshot snapshot={agent.resourceSnapshot} /> : null}
         {!management && agent.capabilities.bind ? <AgentBinding agent={agent} /> : null}
         {!management && settings.can && (agent.capabilities.configure || agent.capabilities.update || agent.capabilities.history) ? (
           <Button type='button' nativeButton={false} variant='outline' render={<Link to={`${hostAgentSettingsPath}?${new URLSearchParams({ server: serverId })}`} />}>
             {t('hostAgents.openSettings')}
           </Button>
         ) : null}
+        {!management && agent.os === 'linux' && runningBinding(agent) ? (
+          monitoring ? (
+            <AgentMonitoring serverId={serverId} connection={agent.state}
+              heartbeatSnapshot={agent.resourceSnapshot ? <ResourceSnapshot snapshot={agent.resourceSnapshot} /> : null} />
+          ) : <ResourceSnapshot snapshot={agent.resourceSnapshot} />
+        ) : null}
         {management && runningBinding(agent) && agent.capabilities.configure ? <ConfigurationForm agent={agent} /> : null}
         {management && runningBinding(agent) && agent.capabilities.update ? <UpdateForm agent={agent} /> : null}
+        {management && monitoring && agent.capabilities.configure ? <AgentMonitoringPolicy serverId={serverId} connection={agent.state} /> : null}
         {management && agent.capabilities.history ? <AgentHistoryList path={`${path}/history`} scope={`${path}/history`} /> : null}
       </div> : null}
     </section>
