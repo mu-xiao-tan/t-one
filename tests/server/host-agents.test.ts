@@ -323,6 +323,35 @@ test('scopes update offers and results to the selected device, records replay on
   expect((await request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), extra: 'x'.repeat(5_000) }, credA))).status).toBe(413);
 });
 
+test('acknowledges a late download failure without changing a paused update or blocking its replacement', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Paused Agent download');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const assign = (version: string | null) => admin.fetch(`${path(id)}/update`, browserRequest({ version }, 'PUT'));
+  const readOffer = async () => z.object({ data: z.object({ update: z.object({ id: z.string(), version: z.string() }) }) })
+    .parse(await (await request('/hostAgents/v1/policy', deviceRequest(undefined, credential))).json()).data.update;
+  const report = (offer: Awaited<ReturnType<typeof readOffer>>, status: string) => request('/hostAgents/v1/updateResult', deviceRequest({ ...offer, status }, credential));
+
+  expect((await assign('2.0.0')).status).toBe(200);
+  const paused = await readOffer();
+  expect((await assign(null)).status).toBe(200);
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { update: { id: paused.id, status: 'paused', enabled: false } } });
+  expect((await assign('2.0.1')).status).toBe(200);
+
+  for (let i = 0; i < 2; i++) {
+    const acknowledgement = await report(paused, 'failed');
+    expect(acknowledgement.status).toBe(200);
+    expect(await acknowledgement.json()).toEqual({ data: { ok: true } });
+  }
+  await reason(await report(paused, 'updating'), 409, 'HOST_AGENT_RESULT_CONFLICT');
+  const replacement = await readOffer();
+  expect(replacement.version).toBe('2.0.1');
+  expect((await report(replacement, 'updating')).status).toBe(200);
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { update: { id: replacement.id, status: 'updating' } } });
+  const events = history.parse(await (await admin.fetch(`${path(id)}/history`)).json()).data;
+  expect(events.filter(({ recordId }) => recordId === paused.id).map(({ action }) => action)).toEqual(['pause', 'assign']);
+});
+
 test('applies a selected update wave atomically and preserves its first receipt', async ({ testApp, request }) => {
   const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
   const a = await createServer(admin, 'Update wave A');

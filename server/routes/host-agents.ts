@@ -76,7 +76,7 @@ export default defineApiRoutes((app: Application) => {
     security: [], responses: { '200': dataResponse(policyResponse), ...deviceErrors },
   }), async (c) => c.json({ data: await service.policy(c.var.hostAgentCredential) }));
   router.post('/hostAgents/v1/updateResult', ...device, describeRoute({
-    tags, operationId: 'reportHostAgentUpdateResult', summary: 'Report a host Agent update result', description: 'Requires the host Agent Bearer credential. Repeating an already accepted stage changes nothing.',
+    tags, operationId: 'reportHostAgentUpdateResult', summary: 'Report a host Agent update result', description: 'Requires the host Agent Bearer credential. Repeating an accepted stage or reporting a pre-switch failure for a paused update is acknowledged without changing its state.',
     security: [], responses: { '200': dataResponse(ok), '404': apiErrorResponse(404), '409': apiErrorResponse(409), ...deviceErrors },
   }), apiValidator('json', resultInput), async (c) => {
     await service.result(c.var.hostAgentCredential, c.req.valid('json'));
