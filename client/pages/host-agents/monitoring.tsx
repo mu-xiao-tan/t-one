@@ -13,10 +13,11 @@ import { AgentStamp } from './status.js';
 
 const ranges = [1, 7, 30] as const;
 
-export function AgentMonitoring({ serverId, connection, heartbeatSnapshot }: {
+export function AgentMonitoring({ serverId, connection, heartbeatSnapshot, view = 'all' }: {
   readonly serverId: string;
   readonly connection: AgentConnection;
   readonly heartbeatSnapshot: ReactNode;
+  readonly view?: 'all' | 'latest' | 'history';
 }) {
   const { t } = useTranslation();
   const headingId = useId();
@@ -29,23 +30,25 @@ export function AgentMonitoring({ serverId, connection, heartbeatSnapshot }: {
     <section aria-labelledby={headingId} className='relative flex min-w-0 flex-col gap-4 border-t pt-4'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <h4 id={headingId} className='text-sm font-semibold'>{t('hostAgents.monitoring.title')}</h4>
-        <div className='flex flex-wrap items-center gap-2'>
-          <FieldLabel htmlFor={rangeId}>{t('hostAgents.monitoring.range')}</FieldLabel>
-          <Select<MonitoringDays> items={items} value={days} onValueChange={(value) => { if (value !== null) setDays(value); }}>
-            <SelectTrigger id={rangeId} aria-label={t('hostAgents.monitoring.range')}><SelectValue /></SelectTrigger>
-            <SelectContent><SelectGroup>{items.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
-          </Select>
-        </div>
+        {view !== 'latest' ? (
+          <div className='flex flex-wrap items-center gap-2'>
+            <FieldLabel htmlFor={rangeId}>{t('hostAgents.monitoring.range')}</FieldLabel>
+            <Select<MonitoringDays> items={items} value={days} onValueChange={(value) => { if (value !== null) setDays(value); }}>
+              <SelectTrigger id={rangeId} aria-label={t('hostAgents.monitoring.range')}><SelectValue /></SelectTrigger>
+              <SelectContent><SelectGroup>{items.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
+            </Select>
+          </div>
+        ) : null}
       </div>
       {read.error || !data ? <ReadFeedback identity={read.path} error={read.error} retry={read.reload} /> : null}
-      {!data?.live ? heartbeatSnapshot : null}
+      {view !== 'history' && !data?.live ? heartbeatSnapshot : null}
       {data ? (
         <>
           {read.error ? <p className='text-sm text-muted-foreground'>{t('listFeedback.refreshFailed')}</p> : null}
           <RefreshIndicator pending={read.loading} identity={read.path} />
-          <MonitoringTrend key={days} days={days} historical={data.historical} windowEnd={data.windowEnd} />
-          <MonitoringLatest live={data.live} policy={data.policy} connection={connection} refreshFailed={Boolean(read.error)} />
-          <MonitoringEvents events={data.events} />
+          {view !== 'latest' ? <MonitoringTrend key={days} days={days} historical={data.historical} windowEnd={data.windowEnd} /> : null}
+          {view !== 'history' ? <MonitoringLatest live={data.live} policy={data.policy} connection={connection} refreshFailed={Boolean(read.error)} /> : null}
+          {view !== 'latest' ? <MonitoringEvents events={data.events} /> : null}
         </>
       ) : null}
     </section>

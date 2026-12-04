@@ -69,6 +69,10 @@ export const permissionWorkspaceSelection: PermissionWorkspaceSelection = {
         ...(kind === 'servers' ? [hostAgentResourceId, inventoryResource('deployments'), inventoryResource('dockers')] : []),
       ],
     }])),
+    agentOverview: { primary: [inventoryResource('servers')] },
+    agentHealth: { primary: [inventoryResource('servers')] },
+    agentMonitoring: { primary: [inventoryResource('servers')] },
+    agentOperations: { primary: [inventoryResource('servers')], related: [hostAgentResourceId] },
     hostAgentSettings: { primary: [inventoryResource('servers')], related: [hostAgentResourceId] },
   },
 };

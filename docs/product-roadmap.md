@@ -37,6 +37,8 @@
 
 Linux 首批只读采集为服务器详情的 CPU、内存和根文件系统快照，不改写手工台账规格，边界见 [P8 / A15](host-agent-delivery.md#linux-只读主机资源快照p8)。下一阶段只补齐 [Linux 检测与回报（P9 / A16–A19）](host-agent-delivery.md#linux-检测与回报p9)：资源历史与断线补报、进程观察、告警恢复、公网 HTTPS 检查；不纳入设备接入改造、Docker 发现、远程维护或 Windows 采集。
 
+在现有数据之上，新增 [Agent 工作台（P10 / A20–A21）](host-agent-delivery.md#agent-工作台p10)：左侧分组按已绑定服务器查看健康、历史和操作；分组概览保存个人图表，不改变应用首页。
+
 ## 非 Agent 待办
 
 以下五项已实现；后续标为评估的条目不自动改变既有业务规则、权限边界或运维方式。

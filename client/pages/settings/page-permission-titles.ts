@@ -10,6 +10,8 @@ const common: readonly InventoryOverlay[] = ['new', 'detail', 'detail-edit', 'ed
  * Do not add navigation/breadcrumbs or change authorization ids just to name a permission.
  */
 export const pagePermissionTitles: PagePermissionTitles = {
+  agentChartNew: 'hostAgents.workspace.addChart',
+  agentChartEdit: 'hostAgents.workspace.editChart',
   'servers-detail-deployments-new': overlayTitle('deployments', 'new'),
   'servers-detail-dockers-new': overlayTitle('dockers', 'new'),
   ...Object.fromEntries(inventoryKinds.flatMap((kind) => {

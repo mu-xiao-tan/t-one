@@ -174,6 +174,14 @@ export default defineApiRoutes((app: Application) => {
     c.header('Idempotency-Replayed', String(result.replayed));
     return c.json({ data: result.data });
   });
+  router.get('/hostAgents/boundServers', ...browser, describeRoute({
+    tags, operationId: 'listBoundHostAgentServers', summary: 'List visible servers with an active Agent binding',
+    description: 'Requires scoped server View. Includes offline Agents and excludes invitations and revoked bindings.',
+    responses: { '200': dataResponse(z.array(z.object({ id: z.string(), name: z.string().nullable(), os: z.string().nullable() }))), ...apiErrorResponses },
+  }), async (c) => {
+    const view = await access.view(c.var.authz);
+    return c.json({ data: await db.transaction((tx) => access.boundServers(tx, view)) });
+  });
   router.get('/hostAgents/:serverId', ...browser, requireAccess(), describeRoute({
     tags, operationId: 'getHostAgentState', summary: 'Get a server’s host Agent state', responses: { '200': dataResponse(detailResponse), ...recordErrors },
   }), apiValidator('param', serverParams), async (c) => c.json(await state(c, c.req.valid('param').serverId)));

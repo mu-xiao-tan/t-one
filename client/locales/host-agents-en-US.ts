@@ -9,6 +9,18 @@ const hostAgents = {
   platform: 'Agent platform',
   unavailable: 'Unavailable',
   offlineHint: 'Heartbeats have stopped. This does not mean the server is down.',
+  workspace: {
+    group: 'Agent', overview: 'Overview', health: 'Health', monitoring: 'Monitoring history', operations: 'Management and activity',
+    server: 'Server', noBound: 'No accessible servers have an Agent binding. Bind an Agent from the Servers ledger.',
+    noMonitoring: 'This Agent does not provide monitoring samples yet. Its heartbeat is available on the Health page.',
+    noOperations: 'You do not have permission to manage this Agent or read its activity.',
+    overviewHint: 'Add the resource trends you want to follow. Your choices are saved to your account.',
+    noCharts: 'No charts added yet.', noChartServers: 'No bound Linux servers support resource collection.',
+    addChart: 'Add chart', editChart: 'Edit chart', removeChart: 'Remove chart', chartActions: 'Chart actions for {{chart}}',
+    metric: 'Metric', chartTitle: '{{server}} · {{metric}}', chartUnavailable: 'This chart’s server is no longer bound or accessible to you.',
+    chartMissing: 'This chart does not exist or was removed.', chartLimit: 'The overview can store up to {{count}} charts.',
+    saveFailed: 'Could not save your charts. Try again.',
+  },
   resources: {
     title: 'Resource snapshot',
     cpu: 'CPU usage',
