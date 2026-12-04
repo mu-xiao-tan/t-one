@@ -1,7 +1,7 @@
 import { useLocale, useTranslation } from '@nocobase/i18n/client';
 import { useId, useMemo, useState } from 'react';
 import { Button } from '#components/ui/button';
-import { monitoringMetricKeys, monitoringMetrics, type MonitoringBucket, type MonitoringDays } from './monitoring-model.js';
+import { monitoringMetricKeys, monitoringMetrics, type MonitoringBucket, type MonitoringDays, type MonitoringMetric } from './monitoring-model.js';
 import { AgentStamp } from './status.js';
 
 const strokes = [
@@ -13,10 +13,11 @@ const strokes = [
 const plot = { width: 800, height: 120, pad: 4 };
 const dayMs = 86_400_000;
 
-export function MonitoringTrend({ historical, days, windowEnd }: {
+export function MonitoringTrend({ historical, days, windowEnd, metric }: {
   readonly historical: readonly MonitoringBucket[];
   readonly days: MonitoringDays;
   readonly windowEnd: number;
+  readonly metric?: MonitoringMetric;
 }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
@@ -24,9 +25,10 @@ export function MonitoringTrend({ historical, days, windowEnd }: {
   const descriptionId = useId();
   const [selectedAt, setSelectedAt] = useState<number>();
   const start = windowEnd - days * dayMs;
-  const { buckets, paths } = useMemo(() => {
-    const buckets = historical.filter((bucket) => monitoringMetricKeys.some((key) => bucket[key] !== null));
-    const paths = monitoringMetricKeys.map((key) => {
+  const { buckets, series } = useMemo(() => {
+    const keys = metric ? [metric] : monitoringMetricKeys;
+    const buckets = historical.filter((bucket) => keys.some((key) => bucket[key] !== null));
+    const series = keys.map((key) => {
       let path = '';
       let previousEnd: number | undefined;
       for (const bucket of buckets) {
@@ -40,10 +42,10 @@ export function MonitoringTrend({ historical, days, windowEnd }: {
         path += previousEnd === bucket.at ? `L${point}` : `M${point}h0`;
         previousEnd = bucket.at + bucket.spanSeconds * 1_000;
       }
-      return path;
+      return { key, path, stroke: strokes[monitoringMetricKeys.indexOf(key)] };
     });
-    return { buckets, paths };
-  }, [historical, start, windowEnd]);
+    return { buckets, series };
+  }, [historical, metric, start, windowEnd]);
   const selection = buckets.findIndex((bucket) => bucket.at === selectedAt);
   const index = selection === -1 ? buckets.length - 1 : selection;
   const bucket = buckets[index];
@@ -71,8 +73,8 @@ export function MonitoringTrend({ historical, days, windowEnd }: {
             <line key={value} x1={0} x2={plot.width} y1={percentY(value)} y2={percentY(value)} className='stroke-border' vectorEffect='non-scaling-stroke' />
           ))}
           <line x1={selectedX} x2={selectedX} y1={0} y2={plot.height} className='stroke-muted-foreground/60' vectorEffect='non-scaling-stroke' />
-          {paths.map((path, i) => (
-            <path key={monitoringMetricKeys[i]} d={path} fill='none' stroke={strokes[i].color} strokeDasharray={strokes[i].dash} strokeWidth={2} strokeLinecap='round' vectorEffect='non-scaling-stroke' />
+          {series.map(({ key, path, stroke }) => (
+            <path key={key} d={path} fill='none' stroke={stroke.color} strokeDasharray={stroke.dash} strokeWidth={2} strokeLinecap='round' vectorEffect='non-scaling-stroke' />
           ))}
         </svg>
         <div className='col-start-2 flex flex-wrap justify-between gap-x-4 text-sm text-muted-foreground'>
@@ -92,12 +94,12 @@ export function MonitoringTrend({ historical, days, windowEnd }: {
       <div aria-live='polite' className='flex flex-col gap-2 text-sm'>
         <p className='font-medium'><AgentStamp value={selectedTime} /></p>
         <dl className='grid gap-2 md:grid-cols-3'>
-          {monitoringMetricKeys.map((key, i) => {
+          {series.map(({ key, stroke }) => {
             const metric = bucket[key];
             return (
               <div key={key} className='min-w-0'>
                 <dt className='flex items-center gap-2'>
-                  <svg aria-hidden='true' width='20' height='8' className='shrink-0'><line x1='1' x2='19' y1='4' y2='4' stroke={strokes[i].color} strokeDasharray={strokes[i].dash} strokeWidth={2} /></svg>
+                  <svg aria-hidden='true' width='20' height='8' className='shrink-0'><line x1='1' x2='19' y1='4' y2='4' stroke={stroke.color} strokeDasharray={stroke.dash} strokeWidth={2} /></svg>
                   {t(monitoringMetrics[key])}
                 </dt>
                 <dd className='wrap-anywhere text-muted-foreground tabular-nums'>

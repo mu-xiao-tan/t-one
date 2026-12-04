@@ -1,6 +1,6 @@
 import dataBackupRoutes from './pages/settings/data-backup/routes.js';
 import databaseExplorerRoutes from './pages/settings/database-explorer/routes.js';
-import { Building2, Container, Globe, Home, Layers, Network, Server } from 'lucide-react';
+import { Activity, Building2, ChartLine, ClipboardList, Container, Globe, Home, Layers, LayoutDashboard, Network, Server } from 'lucide-react';
 import personalSettingsRoutes from './pages/me/routes.js';
 import hostAgentSettingsRoutes from './pages/settings/host-agents/routes.js';
 import inventoryRemindersRoutes, { inventoryReminderDetailRoutes } from './pages/settings/inventory-reminders/routes.js';
@@ -33,6 +33,8 @@ const inventoryIcons = {
 };
 
 type PageRoute = Extract<AppClientRouteDefinition, { componentLoader: unknown }>;
+
+const agentPage = { resource: { type: 'page', id: inventoryResource('servers') }, action: 'access' } as const;
 
 function inventoryRoute(kind: InventoryKind): PageRoute {
   const name = inventoryRoutes[kind];
@@ -97,6 +99,44 @@ const appRoutes: AppClientRouteContribution = defineAppRoutes([
     name: 'inventoryNavigation',
     navigation: { title: 'inventory.title', icon: Layers },
     children: inventoryKinds.map(inventoryRoute),
+  },
+  {
+    name: 'agentNavigation',
+    navigation: { title: 'hostAgents.workspace.group', icon: Activity },
+    children: [
+      {
+        name: 'agentOverview', path: '/agents', auth: 'required', authz: agentPage,
+        navigation: { title: 'hostAgents.workspace.overview', icon: LayoutDashboard },
+        componentLoader: () => import('./pages/host-agents/overview.js'),
+        children: [
+          {
+            name: 'agentChartNew', path: 'charts/new',
+            presentation: { kind: 'dialog', title: 'hostAgents.workspace.addChart' },
+            componentLoader: () => import('./pages/host-agents/chart-editor.js'),
+          },
+          {
+            name: 'agentChartEdit', path: 'charts/:chartId/edit',
+            presentation: { kind: 'dialog', title: 'hostAgents.workspace.editChart' },
+            componentLoader: () => import('./pages/host-agents/chart-editor.js'),
+          },
+        ],
+      },
+      {
+        name: 'agentHealth', path: '/agents/health', auth: 'required', authz: agentPage,
+        navigation: { title: 'hostAgents.workspace.health', icon: Activity },
+        componentLoader: () => import('./pages/host-agents/health.js'),
+      },
+      {
+        name: 'agentMonitoring', path: '/agents/monitoring', auth: 'required', authz: agentPage,
+        navigation: { title: 'hostAgents.workspace.monitoring', icon: ChartLine },
+        componentLoader: () => import('./pages/host-agents/monitoring-page.js'),
+      },
+      {
+        name: 'agentOperations', path: '/agents/operations', auth: 'required', authz: agentPage,
+        navigation: { title: 'hostAgents.workspace.operations', icon: ClipboardList },
+        componentLoader: () => import('./pages/host-agents/operations.js'),
+      },
+    ],
   },
   {
     auth: 'guest',

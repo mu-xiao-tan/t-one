@@ -132,6 +132,13 @@ test('uses both ordinary inventory scope and each management scope; device crede
   for (const credential of [viewOnlyCredential, hiddenCredential]) {
     expect((await request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), resourceSnapshot }, credential))).status).toBe(200);
   }
+  const boundPath = '/hostAgents/boundServers';
+  expect((await request(boundPath)).status).toBe(401);
+  expect((await member.fetch(boundPath)).status).toBe(403);
+  const listed = await ordinary.fetch(boundPath);
+  expect(listed.status).toBe(200);
+  expect(await listed.json()).toEqual({ data: [{ id: b, name: 'Scoped server B', os: 'linux' }] });
+  expect((await request(boundPath, { headers: { Authorization: `Bearer ${viewOnlyCredential}` } })).status).toBe(401);
   expect((await request(path(b))).status).toBe(401);
   expect((await member.fetch(path(b))).status).toBe(403);
   const hidden = await ordinary.fetch(path(c));

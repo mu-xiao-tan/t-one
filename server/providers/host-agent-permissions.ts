@@ -7,6 +7,8 @@ import { inventory } from '../../shared/inventory.js';
 import InventoryService, { type InventoryAccess } from './inventory.js';
 import { denied, missing } from './inventory-validation.js';
 import HostAgents from './host-agents.js';
+import { bindingCollection } from './host-agent-lifecycles.js';
+import { targetCollection } from './host-agent-state.js';
 
 export const hostAgentsResource = 'infraBook.hostAgents';
 export const hostAgentActions = ['bind', 'configure', 'update', 'history'] as const;
@@ -21,9 +23,8 @@ const title = localized('title', 'Host Agent');
 export default class HostAgentProvider extends ServiceProvider<Application> {
   readonly name = 'app/host-agents';
 
-  override register(): Promise<void> {
+  override register(): void {
     this.app.container.singleton(hostAgentsToken, () => new HostAgents(this.app.container.resolve(databaseManagerToken)));
-    return Promise.resolve();
   }
 
   override boot(): Promise<void> {
@@ -69,6 +70,28 @@ export class HostAgentAccess {
     const rows = await tx.repository(serverCollection).withPolicy(view).narrow({ ...noWrites, read: { scope: true, fields: ['id'] } })
       .findMany({ filter: (filter) => filter.or(serverIds.map((id) => filter.string('id').eq(id))), select: (select) => select.fields('id') });
     return rows.flatMap(({ id }) => typeof id === 'string' ? [id] : []);
+  }
+
+  async boundServers(tx: DatabaseConnection, view: RepositoryPolicy) {
+    const bindings = await tx.query.selectFrom(`${targetCollection} as target`)
+      .innerJoin(`${bindingCollection} as binding`, 'target.bindingId', 'binding.id')
+      .where('binding.status', '=', 'active')
+      .select(['target.serverId', 'binding.os']).execute<{ serverId: string; os: string | null }>();
+    const platforms = new Map(bindings.map(({ serverId, os }) => [serverId, os]));
+    // 先取有效绑定，再通过台账策略投影；字段不可读时绝不泄漏服务器名称。
+    const read = view.read;
+    const named = read === true || Boolean(read && read.fields && read.fields.includes('name'));
+    const fields = named ? ['id', 'name'] : ['id'];
+    const visible = [];
+    for (let offset = 0; offset < bindings.length; offset += 100) {
+      const batch = bindings.slice(offset, offset + 100);
+      const rows = await tx.repository(serverCollection).withPolicy(view).narrow({ ...noWrites, read: { scope: true, fields } })
+        .findMany({ filter: (f) => f.or(batch.map(({ serverId }) => f.string('id').eq(serverId))), select: (s) => s.fields(...fields) });
+      for (const row of rows) {
+        if (typeof row.id === 'string') visible.push({ id: row.id, name: typeof row.name === 'string' ? row.name : null, os: platforms.get(row.id) ?? null });
+      }
+    }
+    return visible;
   }
 
   async updateIds(tx: DatabaseConnection, access: InventoryAccess, serverIds: readonly string[]) {
