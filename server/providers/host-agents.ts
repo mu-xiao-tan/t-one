@@ -272,6 +272,8 @@ export default class HostAgents {
       const filter = { id: report.id, bindingId: binding.id, serverId: target.serverId, version: report.version };
       let update = await updates(tx).findOne({ filter });
       if (!update) throw agentError('NOT_FOUND', 'HOST_AGENT_UPDATE_NOT_FOUND', 'The host Agent update was not found.');
+      // 暂停先于切换授权时，确认迟到的下载失败，但不改写暂停状态或让旧回执阻塞后续更新。
+      if (update.status === 'paused' && report.status === 'failed') return;
       const actor = { id: `device:${binding.id}`, system: true };
       // An earlier stage can be replayed after a later one lands, but may never overwrite it.
       const requestId = `device:${report.status}`;
