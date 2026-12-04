@@ -146,8 +146,8 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 | 用例 | 实测 | 状态 |
 | --- | --- | --- |
 | 标准与兼容构建、包与签名隔离 | 官方 Go 及锁定兼容 Go 均编译出 amd64 PE；用独立测试密钥生成并验证 Linux、Windows 标准与 Windows 兼容三组清单、签名及压缩包摘要。 | 本机构建通过，不是正式 CI 发布证据 |
-| 看板协议与更新流程回归 | 服务端类型检查、6 项 Agent API 集成测试、Linux Go 竞态测试通过；以 Linux 测试夹具验证停止、切换、新版启动失败后恢复，以及停止状态下等待显式启动。隔离 HTTPS 预览见[服务器台账](https://infra-book.woodcoal.cn/servers)，实际详情显示 Agent 区块。 | 服务端、Linux 回归通过；Windows SCM 未验证 |
-| 7601 SP1 x64 和其他 Windows 构建目标 | 创建时设置最终 ACL 后，测试机安装已通过凭据检查并注册 SCM 服务；系统 `Schedule` 正在运行，但目标机 `schtasks.exe /Query` 报「无法加载列资源」。改为直接调用 Task Scheduler 2.0 COM 接口，不依赖命令行的本地化资源。 | 服务安装、自启和更新仍待原机复验；其他 Windows 版本尚无端到端验收证据 |
+| 看板协议与更新流程回归 | 服务端类型检查、6 项 Agent API 集成测试、Linux Go 竞态测试通过；以 Linux 测试夹具验证停止、切换、新版启动失败后恢复，以及停止状态下等待显式启动。隔离 HTTPS 预览见[服务器台账](https://infra-book.woodcoal.cn/servers)，实际详情显示 Agent 区块。 | 服务端、Linux 回归通过；不替代 Windows 实机验证 |
+| 7601 SP1 x64 和其他 Windows 构建目标 | 旧版测试机的 `schtasks.exe /Query` 报「无法加载列资源」。切换到 Task Scheduler 2.0 COM 后，用户在原机确认兼容测试包 `0.1.1-rc.4`（`ab92282`）安装及 `service stop`、`service start` 正常。 | 安装和手动启停已获原机反馈；重启自启、卸载和签名换版仍待验证，其他 Windows 版本尚无端到端验收证据 |
 | 正式发布门禁 | 尚未使用 GitHub 正式签名草稿在 Windows 验证。 | A14 未通过；不公开 Windows 包，不分配 Windows 稳定升级 |
 
 实机仍须核对补丁与可信 HTTPS，执行接入、权限拒绝、服务启停与重启自启、后台参数、定时签名更新、错签拒绝、失败回退、停止状态保持及卸载后配置保留。编译、测试签名和新版系统结果都不能替代 7601 验收。
