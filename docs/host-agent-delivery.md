@@ -200,7 +200,7 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 
 - [Actions 47424188682](https://github.com/mu-xiao-tan/t-one/actions/runs/47424188682) 从 `4c8eaf6` 签名生成仅 Linux amd64 资产。隔离 QEMU 实测同一批签名文件：Debian 13 与 CentOS Stream 10 运行中自动换版并上报历史；Debian 12 注入新版启动失败后恢复 `0.1.0-rc.1`；CentOS Stream 9 停机换版后保持停止，显式启动后结算成功并上报历史。配置与身份摘要均未变。
 - [0.1.2 正式版](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.2) 匿名下载与隔离验收文件逐字节一致，独立公钥验签通过；包 SHA-256 为 `917fd825c8748f6c4893a0a362c28552c4fa87ff0824699478fa662787f06f8f`。
-- 仅分配给 `Agent.Cola`：设备回报更新失败，仍以 `0.1.0-rc.1` 在线，未收到监控样本。旧客户端回执不含失败详情，须从目标机更新服务日志定位，不重复下发同一失败版本。`Agent.Server` 未分配更新。
+- 仅分配给 `Agent.Cola`：更新日志为 `invalid Agent release signature`，仍以 `0.1.0-rc.1` 在线，未收到监控样本。最初交付的同版本测试包使用临时公钥；用该公钥验正式 `0.1.2` 清单失败，用正式发布公钥验证同一份清单通过。以目标机 `/opt/t-one-agent/t-one-agent-updater` 的摘要确认构建来源；若匹配测试包，需在本地迁移独立更新器，不能靠重发后台版本或关闭验签解决。`Agent.Server` 未分配更新。
 
 ## Agent 工作台（P10）
 
