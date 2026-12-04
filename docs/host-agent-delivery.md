@@ -217,7 +217,7 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 - **A24 · 真实 Windows 验收**：在获许可、可快照恢复的 Windows Server 2008 R2 SP1 x64，以及计划发布的标准版目标上，用 GitHub Actions 签名候选验证服务自动换版、回退、持续上报、离线补报和界面曲线。A14 与本项均通过才给现有 Windows 设备分配升级。
 
 - **A22–A23 · 实现及本地检查通过，目标系统待验**：Linux Go 竞态测试、`go vet`、Windows amd64 标准与兼容构建、Windows 测试程序交叉编译及看板相关 33 项测试通过。交叉编译不验证 Windows 的原生采样、SCM 账户所有权或持久队列行为。
-- **Agent.Server 业务机只读预检**：操作者确认 Windows Server 2008 R2 Enterprise SP1（`6.1.7601`、x64），`current` 和独立更新器均为 `0.1.1-rc.2`，更新器摘要与内置正式发布公钥的兼容二进制一致。SCM 显示 `TOneAgent` 为 `RUNNING`（PID `2460`）。独立测试程序由 `eb064a9` 构建并核对下载文件摘要；目标 CMD 的 `D:\` 尚未找到文件，原生测试尚未运行。预检不停止服务、不下发升级，也不替代 A24。
+- **Agent.Server 业务机预检**：操作者确认 Windows Server 2008 R2 Enterprise SP1（`6.1.7601`、x64），`current` 和独立更新器均为 `0.1.1-rc.2`；更新器摘要与内置正式发布公钥的兼容二进制一致。执行测试前，SCM 显示 `TOneAgent` 为 `RUNNING`（PID `2460`）。独立测试程序由 `eb064a9` 构建，目标机 SHA-256 一致；原生进程枚举及工作集、物理内存和系统卷读取通过。文件锁用例在建立临时目录时退出（会话的 `Temp\2` 不存在），尚未到达加锁断言；待指定有效临时目录复验并核对服务 PID。未下发升级，不替代 A24。
 - **A24 · 阻塞**：独立旧版虚机停在 Microsoft 许可确认页，未接受许可，也未核实该镜像已到 SP1 Build 7601。未在 Windows 上执行签名候选自动换版、启动失败回退、重启补报和真实图表验收；现有 `Agent.Server` 不用于故障注入。
 
 ## 证据记录与最终放行
