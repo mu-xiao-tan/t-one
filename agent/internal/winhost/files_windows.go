@@ -1,6 +1,7 @@
 package winhost
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -112,36 +113,23 @@ func ValidateFile(path string, access Access) error {
 	return file.Close()
 }
 
-// ProtectFile 为受保护目录中由调用者新建的普通文件设置所有者和 DACL。
-func ProtectFile(path string, access Access) error {
-	err := protectFile(path, access)
+// CreateProtectedTemp 在已验证的目录内创建独占临时文件，写入前即有最终所有者和 DACL。
+func CreateProtectedTemp(dir, prefix string, access Access) (*os.File, error) {
+	attrs, err := protectedAttributes(access, false)
 	if err != nil {
-		return &os.PathError{Op: "保护文件", Path: path, Err: err}
+		return nil, err
 	}
-	return nil
-}
-
-func protectFile(path string, access Access) error {
-	owner, err := privilegedOwner()
+	path := filepath.Join(dir, prefix+rand.Text())
+	name, err := filePath(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	sd, err := descriptor(access, false)
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, shareAll, attrs, windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
-		return err
+		return nil, &os.PathError{Op: "创建受保护文件", Path: path, Err: err}
 	}
-	acl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	handle, err := openHandle(path, windows.WRITE_OWNER|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES, false)
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(handle)
-	return windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		owner, nil, acl, nil)
+	return os.NewFile(uintptr(handle), path), nil
 }
 
 // ReplaceFile 在同一卷上发布已同步的文件，不复制、不先删除旧文件；调用者须信任两个上级目录。

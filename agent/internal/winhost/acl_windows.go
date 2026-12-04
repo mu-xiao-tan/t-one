@@ -276,28 +276,36 @@ func createDir(path string, access Access) error {
 	if err != nil {
 		return err
 	}
-	sd, err := descriptor(access, true)
+	sa, err := protectedAttributes(access, true)
 	if err != nil {
 		return err
 	}
-	owner, err := privilegedOwner()
-	if err != nil {
-		return err
-	}
-	// SECURITY_DESCRIPTOR_RELATIVE 不能直接修改所有者；先转换为绝对格式。
-	sd, err = sd.ToAbsolute()
-	if err != nil {
-		return err
-	}
-	if err := sd.SetOwner(owner, false); err != nil {
-		return err
-	}
-	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(*sa))
 	if err := windows.CreateDirectory(name, sa); err != nil && err != windows.ERROR_ALREADY_EXISTS {
 		return err
 	}
 	return nil
+}
+
+func protectedAttributes(access Access, dir bool) (*windows.SecurityAttributes, error) {
+	sd, err := descriptor(access, dir)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := privilegedOwner()
+	if err != nil {
+		return nil, err
+	}
+	// 创建时直接指定所有者和受保护的 DACL，不在写入后修改权限。
+	sd, err = sd.ToAbsolute()
+	if err != nil {
+		return nil, err
+	}
+	if err := sd.SetOwner(owner, false); err != nil {
+		return nil, err
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	return sa, nil
 }
 
 func inspectDir(path string, inspect func(windows.Handle) error) error {

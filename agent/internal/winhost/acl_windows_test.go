@@ -1,6 +1,8 @@
 package winhost
 
 import (
+	"io"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -62,5 +64,53 @@ func TestDirectorySecurityDescriptor(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProtectedFileCanBePublishedWithItsFinalPermissions(t *testing.T) {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
+		t.Fatal(err)
+	}
+	defer token.Close()
+	if !token.IsElevated() {
+		t.Skip("需要提升的 Windows 管理员会话")
+	}
+	base := t.TempDir()
+	dir := filepath.Join(base, "settings")
+	if err := createDir(dir, ServiceRead); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "identity.json")
+	for _, value := range []string{"first identity", "replacement identity"} {
+		f, err := CreateProtectedTemp(dir, ".agent-", ServiceRead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := ValidateFile(f.Name(), ServiceRead); err != nil {
+			t.Fatalf("写入之前必须已有最终访问策略：%v", err)
+		}
+		if _, err := io.WriteString(f, value); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ReplaceFile(f.Name(), dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := OpenProtectedRead(dst, ServiceRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	value, err := io.ReadAll(f)
+	if err != nil || string(value) != "replacement identity" {
+		t.Fatalf("未读到更新后的设备身份：%q, %v", value, err)
 	}
 }

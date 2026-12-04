@@ -234,7 +234,7 @@ func (l layout) save(state *journal) error {
 }
 
 func (l layout) publish(dst string, access winhost.Access, exclusive bool, write func(io.Writer) error) error {
-	f, err := os.CreateTemp(l.private, ".stage-*")
+	f, err := winhost.CreateProtectedTemp(l.private, ".stage-", access)
 	if err != nil {
 		return err
 	}
@@ -247,9 +247,6 @@ func (l layout) publish(dst string, access winhost.Access, exclusive bool, write
 		err = closeErr
 	}
 	if err != nil {
-		return err
-	}
-	if err := winhost.ProtectFile(f.Name(), access); err != nil {
 		return err
 	}
 	if !exclusive {

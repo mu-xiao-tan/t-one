@@ -63,15 +63,13 @@ func createJSONTemp(dir string, gid int, _ os.FileMode) (*os.File, error) {
 	if err := winhost.ValidateDir(dir, access); err != nil {
 		return nil, err
 	}
+	if gid >= 0 {
+		return winhost.CreateProtectedTemp(dir, ".agent-", access)
+	}
 	return os.CreateTemp(dir, ".agent-*")
 }
 
-func replaceJSON(from, to string, gid int) error {
-	if gid >= 0 {
-		if err := winhost.ProtectFile(from, winhost.ServiceRead); err != nil {
-			return fmt.Errorf("无法保护本机配置文件：%w", err)
-		}
-	}
+func replaceJSON(from, to string, _ int) error {
 	return winhost.ReplaceFile(from, to)
 }
 
