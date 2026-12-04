@@ -1,19 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf16"
-	"unicode/utf8"
 
 	"github.com/mu-xiao-tan/t-one/agent/internal/update"
 	"github.com/mu-xiao-tan/t-one/agent/internal/winhost"
@@ -25,7 +19,6 @@ import (
 const (
 	serviceDescription = "T-One host agent (managed by t-one-agent)"
 	localService       = `NT AUTHORITY\LocalService`
-	updateTask         = `\T-One Agent Update`
 )
 
 func (app application) runService(ctx context.Context) error { return app.serve(ctx, nil) }
@@ -237,7 +230,7 @@ func (app application) service(ctx context.Context, args []string) error {
 			}
 			s, _, err := app.ownedService(access)
 			if op == "uninstall" && errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-				if err := app.removeUpdateTask(ctx); err != nil {
+				if err := app.removeUpdateTask(); err != nil {
 					return err
 				}
 				fmt.Fprintln(app.out, "系统服务已卸载，本机配置和设备身份保留。")
@@ -248,7 +241,7 @@ func (app application) service(ctx context.Context, args []string) error {
 			}
 			defer s.Close()
 			if op == "uninstall" {
-				if err := app.removeUpdateTask(ctx); err != nil {
+				if err := app.removeUpdateTask(); err != nil {
 					return err
 				}
 			}
@@ -325,19 +318,21 @@ func (app application) installWindows(ctx context.Context) error {
 			return errors.New("现有 Agent 服务未配置开机启动")
 		}
 		defer s.Close()
-		if err := app.ensureUpdateTask(ctx); err != nil {
+		taskCreated, err := app.ensureUpdateTask()
+		if err != nil {
 			return err
 		}
-		if fresh {
-			if err := s.Start(); err != nil {
-				return err
-			}
-		}
+		start := fresh || taskCreated
 		status, err := s.Query()
 		if err != nil {
 			return err
 		}
-		if fresh || status.State == svc.Running || status.State == svc.StartPending {
+		if start && status.State == svc.Stopped {
+			if err := s.Start(); err != nil {
+				return err
+			}
+		}
+		if start || status.State == svc.Running || status.State == svc.StartPending {
 			if _, err := waitService(ctx, s, svc.Running); err != nil {
 				return err
 			}
@@ -350,128 +345,4 @@ func (app application) installWindows(ctx context.Context) error {
 		}
 		return nil
 	})
-}
-
-// 任务只交给系统调度器运行固定的受保护更新器，低权限 Agent 无权改动它。
-func runTask(ctx context.Context, args ...string) ([]byte, error) {
-	system, err := windows.GetSystemDirectory()
-	if err != nil {
-		return nil, err
-	}
-	out, err := exec.CommandContext(ctx, filepath.Join(system, "schtasks.exe"), args...).CombinedOutput()
-	if err != nil {
-		if detail := taskErrorText(out); detail != "" {
-			return out, fmt.Errorf("任务计划程序 %s 失败：%s（%w）", args[0], detail, err)
-		}
-		return out, fmt.Errorf("任务计划程序 %s 失败：%w", args[0], err)
-	}
-	return out, nil
-}
-
-type taskConfig struct {
-	Principals []struct {
-		User string `xml:"UserId"`
-	} `xml:"Principals>Principal"`
-	Actions struct {
-		Items []taskAction `xml:",any"`
-	} `xml:"Actions"`
-}
-
-type taskAction struct {
-	XMLName   xml.Name
-	Command   string `xml:"Command"`
-	Arguments string `xml:"Arguments"`
-}
-
-func taskText(out []byte) []byte {
-	if len(out) >= 4 && (bytes.HasPrefix(out, []byte{0xff, 0xfe}) || out[1] == 0) {
-		out = bytes.TrimPrefix(out, []byte{0xff, 0xfe})
-		units := make([]uint16, len(out)/2)
-		for i := range units {
-			units[i] = uint16(out[i*2]) | uint16(out[i*2+1])<<8
-		}
-		return []byte(string(utf16.Decode(units)))
-	}
-	return bytes.TrimPrefix(out, []byte{0xef, 0xbb, 0xbf})
-}
-
-func taskErrorText(out []byte) string {
-	out = taskText(out)
-	if len(out) != 0 && !utf8.Valid(out) {
-		cp, err := windows.GetConsoleOutputCP()
-		if err != nil || cp == 0 {
-			cp = 1 // CP_OEMCP：无控制台时使用系统 OEM 代码页。
-		}
-		decoded := make([]uint16, len(out))
-		if n, err := windows.MultiByteToWideChar(cp, 0, &out[0], int32(len(out)), &decoded[0], int32(len(decoded))); err == nil {
-			return strings.TrimSpace(string(utf16.Decode(decoded[:n])))
-		}
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func taskCharset(charset string, input io.Reader) (io.Reader, error) {
-	if strings.EqualFold(charset, "utf-16") || strings.EqualFold(charset, "utf-16le") {
-		return input, nil
-	}
-	return nil, errors.New("任务定义字符编码不受支持")
-}
-
-func (app application) validateTask(out []byte) error {
-	path, err := update.WindowsUpdater(app.paths.root)
-	if err != nil {
-		return err
-	}
-	var config taskConfig
-	d := xml.NewDecoder(bytes.NewReader(taskText(out)))
-	// schtasks 输出的 UTF-16 已转换成 UTF-8，但 XML 声明仍是原编码。
-	d.CharsetReader = taskCharset
-	if err := d.Decode(&config); err != nil {
-		return fmt.Errorf("无法读取计划任务定义：%w", err)
-	}
-	actions := config.Actions.Items
-	if len(actions) != 1 || actions[0].XMLName.Local != "Exec" || len(config.Principals) != 1 || config.Principals[0].User != "S-1-5-18" ||
-		!strings.EqualFold(strings.Trim(actions[0].Command, `"`), path) || actions[0].Arguments != "_auto-update" {
-		return errors.New("拒绝操作不属于 T-One Agent 的同名计划任务")
-	}
-	return nil
-}
-
-func (app application) ensureUpdateTask(ctx context.Context) error {
-	if output, err := runTask(ctx, "/Query", "/TN", updateTask, "/XML"); err == nil {
-		return app.validateTask(output)
-	}
-	path, err := update.WindowsUpdater(app.paths.root)
-	if err != nil {
-		return err
-	}
-	// 不使用 /F；若查询失败不是因为不存在，不准覆盖已有任务。
-	if _, err := runTask(ctx, "/Create", "/TN", updateTask, "/RU", "SYSTEM", "/RL", "HIGHEST", "/SC", "MINUTE", "/MO", "1", "/TR", `"`+path+`" _auto-update`); err != nil {
-		return err
-	}
-	out, err := runTask(ctx, "/Query", "/TN", updateTask, "/XML")
-	if err != nil {
-		return err
-	}
-	return app.validateTask(out)
-}
-
-func (app application) removeUpdateTask(ctx context.Context) error {
-	out, err := runTask(ctx, "/Query", "/TN", updateTask, "/XML")
-	if err != nil {
-		// 用任务文件区分不存在与无法查询，不能因访问错误误报卸载成功。
-		system, sysErr := windows.GetSystemDirectory()
-		if sysErr == nil {
-			_, fileErr := os.Lstat(filepath.Join(system, "Tasks", strings.TrimPrefix(updateTask, `\`)))
-			if errors.Is(fileErr, os.ErrNotExist) {
-				return nil
-			}
-		}
-		return err
-	}
-	if err := app.validateTask(out); err != nil {
-		return err
-	}
-	_, err = runTask(ctx, "/Delete", "/TN", updateTask, "/F")
-	return err
 }
