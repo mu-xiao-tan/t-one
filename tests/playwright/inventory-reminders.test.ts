@@ -125,6 +125,13 @@ test('edits, validates, and persists separate server and domain reminder rows on
   await expect(page).toHaveURL(/\/settings\/inventory-reminders\/history$/u);
   await expect(save).toHaveCount(0);
   await expect(log).not.toBeVisible();
+  await page.getByRole('button', { name: 'Scan now', exact: true }).click();
+  const scan = page.getByRole('dialog', { name: 'Scan expiry reminders now?' });
+  await scan.getByRole('button', { name: 'Scan now', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Reminders are turned off. No new summaries were planned.');
+  await page.getByRole('combobox', { name: 'Resource type' }).click();
+  await page.getByRole('option', { name: 'Primary domains', exact: true }).click();
+  await expect(page.getByText('No reminder summaries match these filters.')).toBeVisible();
   await page.getByText('Administrator diagnostics', { exact: true }).click();
   await log.click();
   await expect(page.getByRole('tab', { name: 'Delivery log' })).toHaveAttribute(
@@ -178,11 +185,29 @@ test('opens the resource and expiry details inside a delivered inbox message', a
       }
       return false;
     }, { timeout: 85_000, intervals: [1_000, 3_000] }).toBe(true);
+    await page.goto(new URL('settings/inventory-reminders/history', app).href);
+    await page.getByRole('combobox', { name: 'Resource type' }).click();
+    await page.getByRole('option', { name: 'Primary domains', exact: true }).click();
+    await page.getByRole('button', { name: 'Resource', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Choose resource' });
+    const resourceSearch = picker.getByRole('searchbox', { name: 'Search by resource name' });
+    await resourceSearch.fill(label);
+    await resourceSearch.press('Enter');
+    await picker.getByRole('button', { name: `Select ${label}`, exact: true }).click();
+    await page.getByRole('combobox', { name: 'Delivery status' }).click();
+    await page.getByRole('option', { name: 'Accepted', exact: true }).click();
+    await page.getByRole('button', { name: /Actions for summary/ }).click();
+    await page.getByRole('menuitem', { name: 'View summary' }).click();
+    const historyDetail = page.getByRole('dialog', { name: 'Reminder summary' });
+    await expect(historyDetail.getByRole('link', { name: label })).toBeVisible();
+    await expect(historyDetail.getByRole('link', { name: 'Inspect in system delivery log' })).toHaveAttribute('href', /delivery=.+/u);
+    await expect(historyDetail.getByRole('button', { name: 'Retry delivery' })).toHaveCount(0);
+
     await page.goto(new URL('inbox', app).href);
     await page.locator(`[data-inbox-item="${messageId}"]`).getByRole('button', { name: /^Expiry reminder summary/ }).click();
     const details = page.getByRole('article', { name: 'Expiry reminder summary' });
     await expect(details.getByText(/\d+ resources? in this reminder\./u)).toBeVisible();
-    await expect(details.getByRole('link', { name: label })).toHaveAttribute('href', `/domains/${id}`);
+    await expect(details.getByRole('link', { name: label })).toHaveAttribute('href', new URL(`domains/${id}`, app).pathname);
     await expect(details.getByText('17 days before expiry')).toBeVisible();
     const formatted = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(expiry));
     await expect(details.getByText(`Expires: ${formatted}`)).toBeVisible();

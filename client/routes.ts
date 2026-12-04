@@ -59,7 +59,16 @@ function inventoryRoute(kind: InventoryKind): PageRoute {
       overlay('new', 'new', editor),
       overlay('detail', ':id', () => import('./pages/inventory/detail.js'), [
         overlay('detail-edit', 'edit', editor),
-        ...(kind === 'servers' ? [overlay('detail-maintenance', 'maintenance', operation)] : []),
+        ...(kind === 'servers' ? [
+          overlay('detail-maintenance', 'maintenance', operation),
+          ...(['deployments', 'dockers'] as const).map((target): PageRoute => ({
+            name: `servers-detail-${target}-new`,
+            path: `${target}/new`,
+            authz: { resource: { type: 'page', id: inventoryResource(target) }, action: 'access' },
+            presentation: { kind: 'dialog', title: overlayTitle(target, 'new') },
+            componentLoader: () => editor().then((module) => ({ default: target === 'deployments' ? module.NewServerDeployment : module.NewServerDocker })),
+          })),
+        ] : []),
       ]),
       overlay('edit', 'edit/:id', editor),
       ...(supportsInventoryBatch(kind) ? [

@@ -99,6 +99,7 @@ export default class InventoryRemindersProvider extends ServiceProvider<Applicat
       actions: [
         { name: 'read', title: text('permission.read', 'View reminder policy and history') },
         { name: 'configure', title: text('permission.configure', 'Configure expiry reminders') },
+        { name: 'retry', title: text('permission.retry', 'Retry failed inbox reminders') },
       ],
     });
     authz.ui.place({ type: 'settings', id: remindersSettingsId }, { section: 'automation' });

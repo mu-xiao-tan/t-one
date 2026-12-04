@@ -84,7 +84,11 @@ describe('app client routes', () => {
         `${name}-import`,
         `${name}-remove`,
         ...(['servers', 'domains'].includes(name) ? [`${name}-renew`] : []),
-      ].map((routeName) => ({ name: routeName, authorizedAs }))),
+      ].map((routeName) => ({ name: routeName, authorizedAs })).flatMap((page) => page.name === 'servers-detail-maintenance' ? [
+        page,
+        { name: 'servers-detail-deployments-new', authorizedAs: 'infraBook.deployments' },
+        { name: 'servers-detail-dockers-new', authorizedAs: 'infraBook.dockers' },
+      ] : [page])),
       { name: 'inventoryReminderDigest', authorizedAs: null },
       { name: 'settingsHome', authorizedAs: null },
       { name: 'settingsUsers', authorizedAs: 'user:*' },

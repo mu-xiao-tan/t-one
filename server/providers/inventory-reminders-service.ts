@@ -7,7 +7,7 @@ import {
   type DatabaseManager,
 } from '@nocobase/db';
 import { inventory } from '../../shared/inventory.js';
-import { InventoryService } from './inventory.js';
+import { InventoryService, type InventoryAccess } from './inventory.js';
 import { inventoryResourceId } from './inventory-permissions.js';
 import type { ReminderEmailItem } from './inventory-reminders-content.js';
 import {
@@ -16,6 +16,7 @@ import {
   type Channel,
   type DispatchRecord,
 } from './inventory-reminders-delivery.js';
+import { eventCollection, reminderPageSize, ReminderHistory, type ReminderEvent } from './inventory-reminders-history.js';
 import {
   expiryDate,
   latestCandidateExpiry,
@@ -32,31 +33,21 @@ import {
   type ReminderPolicyView,
 } from './inventory-reminders-policy.js';
 
-type ReminderClock = ReturnType<typeof reminderClock>;
-type PendingEvents = { ids: [string[], string[], string[]]; inbox: boolean; email: boolean };
+type ReminderClock = { date: string; time: string };
+type PendingEvents = ReminderEvent[];
+type ScanIdleStatus = 'disabled' | 'notDue' | 'alreadyScanned';
+type ScanPlan = { status: ScanIdleStatus; clock: ReminderClock }
+  | { status: 'planned'; clock: ReminderClock; runId: string; revision: string | null; recipients: Map<string, PendingEvents> };
+export type ReminderScanResult = {
+  status: ScanIdleStatus | 'planned' | 'policyChanged';
+  events: number;
+  summaries: number;
+};
 const runCollection = 'infraReminderRuns';
-const eventCollection = 'infraReminderEvents';
-const channelSelections = [
-  { inbox: true, email: false },
-  { inbox: false, email: true },
-  { inbox: true, email: true },
-] as const;
-const dispatchPageSize = 25;
 interface Candidate {
   id: string;
   assigneeId: string | null;
   expiresAt: string | Date;
-}
-interface EventRecord {
-  id: string;
-  kind: ReminderKind;
-  resourceId: string;
-  expiresAt: string;
-  offsetDays: number;
-  inbox: boolean;
-  email: boolean;
-  recipientId: string;
-  dispatchId: string | null;
 }
 interface DigestItem {
   kind: ReminderKind;
@@ -68,7 +59,9 @@ interface DigestItem {
 
 export class InventoryReminders {
   private readonly inventory: InventoryService;
-  private scanning: Promise<{ events: number; summaries: number } | undefined> | undefined;
+  readonly history: ReminderHistory;
+  private scanTail: Promise<unknown> = Promise.resolve();
+  private scanning: Promise<ReminderScanResult | undefined> | undefined;
 
   constructor(
     private readonly db: DatabaseManager,
@@ -78,6 +71,7 @@ export class InventoryReminders {
     private readonly email: { configured: boolean; appUrl: string },
   ) {
     this.inventory = new InventoryService(db, authz);
+    this.history = new ReminderHistory(db, this.inventory, delivery);
   }
 
   async policy(showReceivers: boolean): Promise<ReminderPolicyView> {
@@ -150,56 +144,81 @@ export class InventoryReminders {
     return false;
   }
 
-  scan(now = new Date()): Promise<{ events: number; summaries: number } | undefined> {
-    this.scanning ??= this.scanOnce(now).finally(() => { this.scanning = undefined; });
+  private serializeScan<T>(run: () => Promise<T>) {
+    const execution = this.scanTail.then(run);
+    this.scanTail = execution.catch(() => undefined);
+    return execution;
+  }
+
+  scan(now = new Date()): Promise<ReminderScanResult | undefined> {
+    this.scanning ??= this.serializeScan(async () => {
+      await this.delivery.reconcile(now);
+      const plan = await this.prepareScan(now);
+      const result = plan.status === 'planned' ? await this.db.transaction((connection) => this.commitScan(connection, plan, now)) : { status: plan.status, events: 0, summaries: 0 };
+      if (result.status === 'disabled' || result.status === 'policyChanged') return;
+      const progressed = await this.deliver(plan.clock.date, now);
+      return result.status === 'planned' || progressed ? result : undefined;
+    }).finally(() => { this.scanning = undefined; });
     return this.scanning;
   }
 
-  private async scanOnce(now: Date): Promise<{ events: number; summaries: number } | undefined> {
-    await this.delivery.reconcile(now);
+  manualScan(persist: (execute: (connection: DatabaseConnection) => Promise<ReminderScanResult>) => Promise<{ data: ReminderScanResult; replayed: boolean }>) {
+    return this.serializeScan(async () => {
+      const now = new Date();
+      const plan = await this.prepareScan(now);
+      const receipt = await persist((connection) => this.commitScan(connection, plan, now));
+      // 只在扫描计划与回执都提交后推进已有队列，不在回执事务中调用通知服务。
+      // 若通知提交无法确认，定时扫描继续核对；不得绕过原有逐渠道领取规则重新发送。
+      if (!receipt.replayed && receipt.data.status !== 'disabled' && receipt.data.status !== 'policyChanged') {
+        await this.delivery.reconcile(now);
+        await this.deliver(plan.clock.date, now);
+      }
+      return receipt;
+    });
+  }
+
+  private async prepareScan(now: Date): Promise<ScanPlan> {
     const { settings, revision } = await readReminderPolicy(this.db);
     const clock = reminderClock(now, settings.timezone);
-    if (!settings.enabled) return undefined;
+    if (!settings.enabled) return { status: 'disabled', clock };
     let time: string | undefined;
     for (const kind of reminderKinds) {
       for (const rule of settings.rules[kind]) {
         if (rule.time <= clock.time && (time === undefined || rule.time > time)) time = rule.time;
       }
     }
-    const result = { events: 0, summaries: 0 };
-    let planned = false;
-    if (time !== undefined) {
-      const slot = { date: clock.date, time };
-      const runId = `${slot.date}:${slot.time}`;
-      const runs = this.db.repository<{ id: string }>(runCollection);
-      if (!await runs.exists({ filter: { id: runId } })) {
-        const recipients = await this.collect(settings, slot);
-        result.events = recipients.events;
-        // 发现规则修改后不再提交这次扫描；投递与扫描标记一并提交。
-        if ((await readReminderPolicy(this.db)).revision !== revision) return undefined;
-        try {
-          await this.db.transaction(async (connection) => {
-            await connection.repository<{ id: string }>(runCollection).createOne({ values: { id: runId } });
-            for (const [recipient, events] of recipients.byRecipient) {
-              await this.planDispatch(connection, slot, recipient, events, now);
-            }
-          });
-          result.summaries = recipients.byRecipient.size;
-          planned = true;
-        } catch (error) {
-          if (!isUniqueConstraintViolation(error) || !await runs.exists({ filter: { id: runId } })) throw error;
-        }
-      }
+    if (time === undefined) return { status: 'notDue', clock };
+    const slot = { date: clock.date, time };
+    const runId = `${slot.date}:${slot.time}`;
+    if (await this.db.repository<{ id: string }>(runCollection).exists({ filter: { id: runId } })) return { status: 'alreadyScanned', clock };
+    return { status: 'planned', clock: slot, runId, revision, recipients: await this.collect(settings, slot) };
+  }
+
+  private async commitScan(connection: DatabaseConnection, plan: ScanPlan, now: Date): Promise<ReminderScanResult> {
+    if (plan.status !== 'planned') return { status: plan.status, events: 0, summaries: 0 };
+    if ((await readReminderPolicy(connection)).revision !== plan.revision) return { status: 'policyChanged', events: 0, summaries: 0 };
+    const runs = connection.repository<{ id: string }>(runCollection);
+    if (await runs.exists({ filter: { id: plan.runId } })) return { status: 'alreadyScanned', events: 0, summaries: 0 };
+    try {
+      // 保存点使竞争失败时可安全读取获胜的扫描记录（包括 PostgreSQL）。
+      await connection.transaction((tx) => tx.repository<{ id: string }>(runCollection).createOne({ values: { id: plan.runId } }));
+    } catch (error) {
+      if (!isUniqueConstraintViolation(error) || !await runs.exists({ filter: { id: plan.runId } })) throw error;
+      return { status: 'alreadyScanned', events: 0, summaries: 0 };
     }
-    const progressed = await this.deliver(clock.date, now);
-    return planned || progressed ? result : undefined;
+    let events = 0;
+    let summaries = 0;
+    for (const [recipient, pending] of plan.recipients) {
+      const added = await this.planDispatch(connection, plan.clock, recipient, pending, now);
+      if (added) { events += added; summaries++; }
+    }
+    return { status: 'planned', events, summaries };
   }
 
   private async collect(settings: ReminderPolicy, clock: ReminderClock) {
     const byRecipient = new Map<string, PendingEvents>();
     const people = new Map<string, Promise<boolean>>();
-    let events = 0;
-    const repository = this.db.repository<EventRecord>(eventCollection);
+    const repository = this.db.repository<ReminderEvent>(eventCollection);
     for (const kind of reminderKinds) {
       const rules = settings.rules[kind];
       if (!rules.length) continue;
@@ -232,45 +251,45 @@ export class InventoryReminders {
             if (existing?.dispatchId) continue;
             const permitted = await this.inventory.readUserReminderRecord(recipientId, kind, candidate.id);
             if (permitted?.expiresAt !== expiresAt) continue;
-            if (!existing) {
-              try {
-                await repository.createOne({ values: { id, kind, expiresAt, offsetDays, recipientId, resourceId: candidate.id, dispatchId: null, ...channels } });
-                events++;
-              } catch (error) {
-                if (!isUniqueConstraintViolation(error)) throw error;
-              }
-            }
             let pending = byRecipient.get(recipientId);
             if (!pending) {
-              pending = { ids: [[], [], []], inbox: false, email: false };
+              pending = [];
               byRecipient.set(recipientId, pending);
             }
-            pending.inbox ||= channels.inbox;
-            pending.email ||= channels.email;
-            const selection = channels.inbox ? (channels.email ? 2 : 0) : 1;
-            pending.ids[selection].push(id);
+            pending.push({ id, kind, expiresAt, offsetDays, recipientId, resourceId: candidate.id, dispatchId: null, ...channels });
           }
         }
         after = rows.at(-1)?.id;
       }
     }
-    return { events, byRecipient };
+    return byRecipient;
   }
 
-  private async planDispatch(connection: DatabaseConnection, slot: ReminderClock, recipientId: string, pending: PendingEvents, now: Date): Promise<void> {
+  private async planDispatch(connection: DatabaseConnection, slot: ReminderClock, recipientId: string, pending: PendingEvents, now: Date): Promise<number> {
+    const events = connection.repository<ReminderEvent>(eventCollection);
+    // 其他扫描可能已划入部分事件；只为仍待投递的资源创建新摘要。
+    const available: { event: ReminderEvent; existing: boolean }[] = [];
+    for (const event of pending) {
+      const existing = await events.findOne({ filter: { id: event.id }, select: (s) => s.fields('dispatchId') });
+      if (!existing?.dispatchId) available.push({ event, existing: !!existing });
+    }
+    if (!available.length) return 0;
     const id = randomUUID();
     await connection.repository<DispatchRecord>(dispatchCollection).createOne({ values: {
       id, localDate: slot.date, localTime: slot.time, recipientId, createdAt: now.toISOString(),
-      inboxStatus: pending.inbox ? 'pending' : 'skipped', emailStatus: pending.email ? 'pending' : 'skipped',
+      inboxStatus: available.some(({ event }) => event.inbox) ? 'pending' : 'skipped',
+      emailStatus: available.some(({ event }) => event.email) ? 'pending' : 'skipped',
     } });
-    // 没有进入投递的旧事件可能源自中途中断或规则修改，以本次有效渠道为准。
-    for (const [selection, channels] of channelSelections.entries()) {
-      const ids = pending.ids[selection];
-      for (let index = 0; index < ids.length; index += 200) {
-        await connection.query.updateTable(eventCollection).set({ dispatchId: id, ...channels })
-          .where('id', 'in', ids.slice(index, index + 200)).where('dispatchId', 'is', null).execute();
+    for (const { event, existing } of available) {
+      if (existing) {
+        const updated = await connection.query.updateTable(eventCollection).set({ dispatchId: id, inbox: event.inbox, email: event.email })
+          .where('id', '=', event.id).where('dispatchId', 'is', null).execute();
+        if (updated.updatedCount !== 1) throw new Error('The reminder event changed while the scan was being committed.');
+      } else {
+        await events.createOne({ values: { ...event, dispatchId: id } });
       }
     }
+    return available.length;
   }
 
   private async deliver(date: string, now: Date): Promise<boolean> {
@@ -333,10 +352,10 @@ export class InventoryReminders {
     ]);
     if (!dispatch || dispatch[`${channel}Status`] === 'skipped' || user?.kind !== 'person' || user.disabledAt !== null) return undefined;
     const items: DigestItem[] = [];
-    let skip = (page - 1) * dispatchPageSize;
+    let skip = (page - 1) * reminderPageSize;
     for await (const item of this.visibleItems(dispatch, settings, channel)) {
       if (skip > 0) { skip--; continue; }
-      if (items.length === dispatchPageSize) return { date: dispatch.localDate, items, hasMore: true };
+      if (items.length === reminderPageSize) return { date: dispatch.localDate, items, hasMore: true };
       items.push(item);
     }
     return { date: dispatch.localDate, items, hasMore: false };
@@ -349,7 +368,7 @@ export class InventoryReminders {
       const query = this.db.query().selectFrom(eventCollection).selectAll()
         .where('dispatchId', '=', dispatchId).where('recipientId', '=', recipientId).where(channel, '=', true)
         .orderBy('id', 'asc').limit(200);
-      const events: EventRecord[] = await (after ? query.where('id', '>', after) : query).execute<EventRecord>();
+      const events = await (after ? query.where('id', '>', after) : query).execute<ReminderEvent>();
       if (!events.length) return;
       for (const event of events) {
         if (pending && !settings.rules[event.kind].some(({ offsetDays, channels }) =>
@@ -368,15 +387,38 @@ export class InventoryReminders {
     }
   }
 
-  async history(page: number) {
-    const repo = this.db.repository<DispatchRecord>(dispatchCollection);
-    const [rows, total] = await Promise.all([
-      repo.findMany({ sort: (s) => [s.field('createdAt').desc(), s.field('id').desc()], offset: (page - 1) * dispatchPageSize, limit: dispatchPageSize }),
-      repo.count(),
+  private async recipientCanRetry(row: DispatchRecord) {
+    const [user, { settings }, count] = await Promise.all([
+      this.users.get(row.recipientId),
+      readReminderPolicy(this.db),
+      this.db.repository<ReminderEvent>(eventCollection).count({ filter: { dispatchId: row.id, recipientId: row.recipientId, inbox: true } }),
     ]);
+    if (!count || !settings.enabled || user?.kind !== 'person' || user.disabledAt !== null) return false;
+    let visible = 0;
+    for await (const _item of this.visibleItems(row, settings, 'inbox', true)) visible++;
+    return count === visible;
+  }
+
+  async historyDetail(access: InventoryAccess, id: string, page: number, canRetry: boolean) {
+    const detail = await this.history.detail(access, id, page, canRetry);
+    if (!detail) return;
+    const { row, items, deliveries, hasMore } = detail;
+    const showRetry = deliveries.some(({ deliveries }) => deliveries.some(({ retryable }) => retryable)) && await this.recipientCanRetry(row);
     return {
-      data: rows.map(({ id, localDate, localTime, createdAt, inboxStatus, emailStatus }) => ({ id, localDate, localTime, createdAt: new Date(createdAt).toISOString(), inboxStatus, emailStatus })),
-      meta: { hasMore: page * dispatchPageSize < total },
+      id, date: row.localDate, items, hasMore,
+      channels: showRetry ? deliveries : deliveries.map((channel) => ({
+        ...channel, deliveries: channel.deliveries.map((delivery) => ({ ...delivery, retryable: false })),
+      })),
     };
+  }
+
+  async retry(access: InventoryAccess, id: string, deliveryId: string, input: { attemptCount: number; updatedAt: string; reason: string }) {
+    const row = await this.db.repository<DispatchRecord>(dispatchCollection).findOne({ filter: { id } });
+    const scope = row && await this.history.retryScope(access, row, 'inbox');
+    if (!row || scope === undefined) throw policyError('NOT_FOUND', 'REMINDER_DIGEST_NOT_FOUND', 'This reminder is not available.');
+    if (!scope || !await this.recipientCanRetry(row)) {
+      throw policyError('ABORTED', 'REMINDER_DELIVERY_NOT_RETRYABLE', 'The delivery can no longer be retried.');
+    }
+    return this.delivery.retry(row, deliveryId, input);
   }
 }

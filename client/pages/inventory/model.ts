@@ -1,11 +1,13 @@
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useLocation, useParams, useResolvedPath } from 'react-router';
 import { inventory, inventoryKinds, type InventoryField, type InventoryKind } from '../../../shared/inventory.js';
+import { inventoryExpiryBuckets } from '../../../shared/inventory-query.js';
 import { isProviderLogoThumbnail, isProviderLogoUrl, maxProviderLogoUrlLength } from '../../../shared/provider-logo-url.js';
 import { inventoryResource, inventoryRoutes, type InventoryAction } from './catalog.js';
 
 export type InventoryRecord = Readonly<Record<string, unknown>> & {
   readonly id: string;
+  readonly createdAt?: string | null;
   readonly updatedAt?: string;
   readonly allowedActions?: Readonly<Partial<Record<'edit' | 'batchEdit' | 'delete', boolean>>>;
   readonly relatedCounts?: Readonly<{ servers?: number; domains?: number }>;
@@ -21,7 +23,7 @@ export type Draft = Readonly<Record<string, DraftValue>>;
 
 export const inventoryPageSize = 20;
 
-type FilterDefinition = {
+export type FilterDefinition = {
   readonly key: string;
   readonly field: string;
   readonly alternateField?: string;
@@ -61,7 +63,7 @@ const inventoryFilterFields = {
   ],
 } as const satisfies Record<InventoryKind, readonly FilterDefinition[]>;
 
-export type InventoryFilterKey = 'q' | 'title' | (typeof inventoryFilterFields)[InventoryKind][number]['key'];
+export type InventoryFilterKey = 'q' | 'title' | 'conditions' | (typeof inventoryFilterFields)[InventoryKind][number]['key'];
 export type InventoryFilters = Readonly<Partial<Record<InventoryFilterKey, string>>> & { readonly q: string };
 
 export function filterFields(kind: InventoryKind): readonly FilterDefinition[] {
@@ -69,7 +71,7 @@ export function filterFields(kind: InventoryKind): readonly FilterDefinition[] {
 }
 
 export function resetFilters(kind: InventoryKind) {
-  return Object.fromEntries(filterFields(kind).map(({ key }) => [key, undefined]));
+  return { ...Object.fromEntries(filterFields(kind).map(({ key }) => [key, undefined])), conditions: undefined };
 }
 export const maxSearchLength = 120;
 export const maxFilterTextLength = 255;
@@ -87,12 +89,14 @@ export function readFilters(kind: InventoryKind, params: URLSearchParams): Inven
   const userIdPattern = /^[a-z0-9_-]{1,64}$/iu;
   const inventoryIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
   const filters: Record<string, string> = { q: (params.get('q') ?? '').trim().slice(0, maxSearchLength) };
+  const conditions = params.get('conditions');
+  if (conditions) filters.conditions = conditions;
   for (const { key, type } of filterFields(kind)) {
     const value = params.get(key)?.trim();
     if (!value) continue;
     if ((type === 'relation' || type === 'linkedRelation') && !(key === 'ownerId' ? userIdPattern : inventoryIdPattern).test(value)) continue;
     if (type === 'boolean' && value !== 'true' && value !== 'false') continue;
-    if (type === 'expiry' && !['expired', 'today', 'upcoming'].includes(value)) continue;
+    if (type === 'expiry' && !inventoryExpiryBuckets.some((bucket) => bucket === value)) continue;
     if (type === 'date' && (!/^\d{4}-\d{2}-\d{2}$/u.test(value) || !dateFromWire(value))) continue;
     filters[key] = value.slice(0, maxFilterTextLength);
   }

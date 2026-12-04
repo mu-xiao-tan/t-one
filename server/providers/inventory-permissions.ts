@@ -40,12 +40,16 @@ export default class InventoryPermissions extends ServiceProvider<Application> {
       const scalars = fields.filter((field) => !field.target).map(({ key }) => key);
       const relations = fields.filter((field) => field.target);
       const read = defineDatabasePermission((permission) => permission.collection(collection).title(title).read((fields) => {
-        let node = fields.fields('id', 'updatedAt', ...scalars);
-        for (const { key } of relations) node = node.relation(key, (edge) => edge.fields('id'));
+        let node = fields.fields('id', 'createdAt', 'updatedAt', ...scalars);
+        for (const { key, target, multiple } of relations) {
+          if (!target) continue;
+          const label = target === 'users' ? 'name' : inventory[target].titleField;
+          node = node.relation(key, (edge) => multiple ? edge.fields('id') : edge.fields('id', label));
+        }
         return node;
       }));
       const create = read.create((fields) => {
-        let node = fields.fields('id', 'updatedAt', ...scalars);
+        let node = fields.fields('id', 'createdAt', 'updatedAt', ...scalars);
         for (const { key } of relations) node = node.relation(key, (edge) => edge.connect());
         return node;
       });

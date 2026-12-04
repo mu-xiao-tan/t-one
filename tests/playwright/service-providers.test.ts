@@ -290,6 +290,7 @@ test('a mobile maintainer can create, search, view and edit; a reader can only v
     await mobile.goto(url('service-providers'));
     await mobile.getByRole('button', { name: 'Advanced filters' }).click();
     const filters = mobile.getByRole('dialog', { name: 'Advanced filters' });
+    await filters.getByText('Basic filters', { exact: true }).click();
     await filters.getByRole('textbox', { name: 'Website', exact: true }).fill('missing.example');
     await filters.getByRole('button', { name: 'Apply filters' }).click();
     await expect(mobile.getByText('No results', { exact: true })).toBeVisible();
@@ -301,9 +302,14 @@ test('a mobile maintainer can create, search, view and edit; a reader can only v
     await more.click();
     const exported = mobile.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/workbook/export'));
     await mobile.getByRole('menuitem', { name: 'Export', exact: true }).click();
+    const exportColumns = mobile.getByRole('dialog', { name: 'Export columns' });
+    await expect(exportColumns.getByRole('checkbox', { name: 'Record ID' })).toBeDisabled();
+    await exportColumns.getByRole('checkbox', { name: 'Website', exact: true }).click();
+    await exportColumns.getByRole('button', { name: 'Export', exact: true }).click();
     const workbook = await exported;
     expect(workbook.status()).toBe(200);
     expect(new URL(workbook.url()).searchParams.get('website')).toBe('harbor.example');
+    expect(new URL(workbook.url()).searchParams.get('columns')?.split(',')).not.toContain('website');
 
     await mobile.goto(url('servers/new'));
     const serverForm = mobile.getByRole('dialog', { name: 'New server' });
@@ -374,7 +380,6 @@ test('a mobile maintainer can create, search, view and edit; a reader can only v
     await domainForm.getByRole('button', { name: 'Save', exact: true }).click();
     await mobile.getByRole('link', { name: domainName, exact: true }).click();
     await expect(mobile.getByRole('dialog').getByRole('link', { name, exact: true })).toHaveCount(2);
-
     const viewer = await readOnly.newPage();
     await signIn(viewer, reader.username, reader.password);
     await viewer.goto(detailUrl);

@@ -44,6 +44,10 @@ const operationHeader = z.object({ 'idempotency-key': z.string() });
 const upload = z.strictObject({
   base64: z.string().min(1).max(maxWorkbookBase64Length),
 });
+const exportQuery = inventoryFilterQuery.safeExtend({
+  columns: z.string().max(768).regex(/^(?:[a-z][a-zA-Z\d]*(?:,[a-z][a-zA-Z\d]*)*)?$/u)
+    .meta({ description: 'Comma-separated permitted columns. An empty value exports record IDs only; omit to use the default columns.' }).optional(),
+});
 const prefix = '/inventory/:kind/workbook';
 const downloads = {
   200: {
@@ -104,6 +108,18 @@ export default defineApiRoutes((app: Application) => {
   );
 
   router.get(
+    `${prefix}/exportFields`,
+    ...authenticated,
+    requireAction('export'),
+    describeRoute({
+      tags: ['Inventory'], summary: 'List permitted Excel export columns', operationId: 'listInventoryWorkbookExportFields',
+      responses: { 200: dataResponse(z.array(z.string())), ...apiErrorResponses },
+    }),
+    apiValidator('param', params),
+    async (context) => context.json({ data: await service.exportFields(context.var.authz, context.req.valid('param').kind) }),
+  );
+
+  router.get(
     `${prefix}/export`,
     ...authenticated,
     requireAction('export'),
@@ -111,15 +127,16 @@ export default defineApiRoutes((app: Application) => {
       tags: ['Inventory'],
       summary: 'Export matching inventory records to Excel',
       operationId: 'exportInventoryWorkbook',
-      description: 'Requires Export and View. Filters must belong to the inventory kind and are combined with AND. Exports all matching visible records up to 5,000, not just one page, with their record IDs as text.',
+      description: 'Requires Export and View. Uses the same flat and nested filters as the list. Exports matching visible records up to 5,000, with record IDs always included as text.',
       responses: downloads,
     }),
     apiValidator('param', params),
-    apiValidator('query', inventoryFilterQuery),
+    apiValidator('query', exportQuery),
     async (context) => {
       const { kind } = context.req.valid('param');
-      const filters = context.req.valid('query');
-      const { fields, records } = await service.exportInventory(context.var.authz, kind, filters, maxWorkbookRows + 1);
+      const { columns, ...filters } = context.req.valid('query');
+      const selected = columns === undefined ? undefined : columns ? [...new Set(columns.split(','))] : [];
+      const { fields, records } = await service.exportInventory(context.var.authz, kind, filters, maxWorkbookRows + 1, selected);
       return download(context, await writeInventoryWorkbook(kind, fields, records), kind);
     },
   );

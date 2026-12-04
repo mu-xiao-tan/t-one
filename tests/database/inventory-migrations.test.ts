@@ -53,6 +53,29 @@ describeMigration('202611290005_create_infra_inventory', {
   },
 });
 
+const inventoryCollections = ['infraServiceProviders', 'infraServers', 'infraDomains', 'infraDeployments', 'infraDockers'] as const;
+
+describeMigration('202612040003_add_inventory_created_at', {
+  sources,
+  async before({ connection }) {
+    await connection.query.insertInto('infraServiceProviders').values({
+      id: 'ab8aacaa-4a5d-4893-8910-bbcae26c590b', name: 'Legacy provider', updatedAt: new Date('2026-01-01T00:00:00Z'),
+    }).execute();
+  },
+  async up({ connection, expectCollection }) {
+    for (const collection of inventoryCollections) await expectCollection(collection).toHaveField('createdAt', { type: 'datetimeTz', nullable: true });
+    expect(await connection.repository('infraServiceProviders').findOne({ filter: { name: 'Legacy provider' } })).toMatchObject({ createdAt: null });
+    await expectCollection('infraDeployments').toHaveForeignKey(['serverId'], 'infraServers');
+  },
+  async down({ connection, expectCollection }) {
+    for (const collection of inventoryCollections) await expectCollection(collection).not.toHaveField('createdAt');
+    expect(await connection.repository('infraServiceProviders').findOne({ filter: { name: 'Legacy provider' } })).toMatchObject({
+      id: 'ab8aacaa-4a5d-4893-8910-bbcae26c590b',
+    });
+    await expectCollection('infraDeployments').toHaveForeignKey(['serverId'], 'infraServers');
+  },
+});
+
 describeMigration('202611290006_create_inventory_reminders', {
   sources,
   async up({ expectCollection }) {
@@ -197,4 +220,21 @@ test('allows distinct same-day slots per recipient but refuses to collapse their
   ]);
   expect(await connection.repository('infraReminderPolicy').findMany()).toEqual([upgradedPolicy]);
   await expectCollection('infraReminderEvents').toHaveForeignKey(['dispatchId'], 'infraReminderDispatches');
+});
+
+describeMigration('202612040004_index_reminder_history_resources', {
+  sources,
+  async before({ connection }) {
+    await connection.query.insertInto('infraReminderDispatches').values({ ...legacyDispatch, localTime: '08:30' }).execute();
+    await connection.query.insertInto('infraReminderEvents').values({ ...legacyEvent, inbox: true, email: false }).execute();
+  },
+  async up({ connection, expectCollection }) {
+    await expectCollection('infraReminderEvents').toHaveIndex(['kind', 'resourceId', 'dispatchId']);
+    expect(await connection.repository('infraReminderEvents').findMany()).toEqual([{ ...legacyEvent, inbox: true, email: false }]);
+  },
+  async down({ connection, expectCollection }) {
+    await expectCollection('infraReminderEvents').not.toHaveIndex(['kind', 'resourceId', 'dispatchId']);
+    await expectCollection('infraReminderEvents').toHaveForeignKey(['dispatchId'], 'infraReminderDispatches');
+    expect(await connection.repository('infraReminderEvents').findMany()).toEqual([{ ...legacyEvent, inbox: true, email: false }]);
+  },
 });

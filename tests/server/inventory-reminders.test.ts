@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { authenticationToken } from '@nocobase/app-plugin-authentication';
+import { authorizationToken } from '@nocobase/app-plugin-authorization/server';
+import { inAppNotificationStoreToken } from '@nocobase/app-plugin-notification-in-app/server';
 import {
   DEFAULT_ADMIN_CREDENTIALS,
   signIn,
@@ -186,10 +188,115 @@ test('applies each resource’s send time and channel, with private summaries an
     const evening = (await readInbox()).find(({ target }) => target.path !== morning.target.path)!;
     expect(await (await admin.fetch(digestPath(evening.target.path))).json()).toMatchObject({ data: { items: [{ label: 'Evening server', offsetDays: -1 }] } });
     expect(emails).toHaveLength(1);
+    const history = '/inventoryReminders/history';
+    const morningId = morningPath.split('/').at(-1)!;
+    const detail = await (await admin.fetch(`${history}/${morningId}`)).json();
+    expect(detail.data.items).toContainEqual(expect.objectContaining({ label: 'Morning server', channels: ['inbox'] }));
+    expect(detail.data.items).toContainEqual(expect.objectContaining({ label: 'Shared server', channels: ['inbox', 'email'] }));
+    expect(detail.data.channels).toEqual(expect.arrayContaining([
+      expect.objectContaining({ channel: 'inbox', status: 'accepted', deliveries: [expect.objectContaining({ provider: 'in-app', attemptCount: 1 })] }),
+      expect.objectContaining({ channel: 'email', status: 'accepted', deliveries: [expect.objectContaining({ channelName: 'system-email', attemptCount: 1, retryable: false })] }),
+    ]));
+    expect(JSON.stringify(detail)).not.toContain('@example.test');
+    const resources = await (await admin.fetch('/inventoryReminders/historyResources?kind=domains&q=email-26')).json();
+    expect(resources.data).toEqual([{ id: expect.any(String), label: 'email-26.example.test' }]);
+    expect(await (await admin.fetch(`${history}?kind=domains&resourceId=${resources.data[0].id}&status=accepted`)).json()).toEqual({
+      data: [expect.objectContaining({ id: morningId, inboxStatus: null, emailStatus: 'accepted' })], meta: { hasMore: false },
+    });
+    expect(await (await admin.fetch(`${history}?kind=domains&status=failed`)).json()).toEqual({ data: [], meta: { hasMore: false } });
+    expect((await admin.fetch(`${history}?resourceId=${resources.data[0].id}`)).status).toBe(400);
+    const rest = await (await admin.fetch(`${history}/${morningId}?page=2`)).json();
+    expect(rest.data.hasMore).toBe(false);
+    expect(rest.data.items).toHaveLength(3);
+    expect(new Set([...detail.data.items, ...rest.data.items].map(({ id }) => id)).size).toBe(28);
     expect(await (await admin.fetch('/inventoryReminders/history')).json()).toMatchObject({
       data: [{ localTime: '18:00', emailStatus: 'skipped' }, { localTime: '09:00' }],
     });
   } finally {
     transport.mockRestore();
+  }
+});
+
+test('replays a manual scan receipt, restricts recovery, and uses the official inbox retry', async ({ app, testApp, request }) => {
+  const root = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const sets = app.container.resolve(authorizationToken).permissionSets;
+  const role = 'reminder-reader';
+  await sets.create({ key: role, title: 'Reminder reader', grants: [
+    { resource: { type: 'settings', id: 'infraBook.inventoryReminders' }, actions: [{ action: 'read' }] },
+  ] });
+  const password = randomUUID();
+  expect((await root.fetch('/users', json({
+    username: 'reminderreader', name: 'Reminder reader', email: 'reminder-reader@example.test', password, roleScopes: { app: [role] },
+  }))).status).toBe(201);
+  const reader = await signIn(testApp, { username: 'reminderreader', password });
+  const scan = '/inventoryReminders/scan';
+  const history = '/inventoryReminders/history';
+  expect((await request(history)).status).toBe(401);
+  expect((await request(scan, json({}))).status).toBe(401);
+  expect((await reader.fetch(scan, json({}))).status).toBe(403);
+  const disabled = await root.fetch(scan, json({}));
+  expect(disabled.status).toBe(200);
+  expect(await disabled.json()).toEqual({ data: { status: 'disabled', events: 0, summaries: 0 } });
+  const now = new Date();
+  const timezone = 'UTC';
+  const expiresAt = now.toISOString().slice(0, 10);
+  const rules = { servers: [], domains: [{ offsetDays: 0, time: '00:00', channels: ['inbox'] }] };
+  expect((await root.fetch('/inventoryReminders/policy', json({ enabled: true, revision: null, timezone, rules }, 'PUT'))).status).toBe(200);
+  const created = await root.fetch('/inventory/domains', json({ values: {
+    domain: 'retry.example.test', assignee: root.user.id, expiresAt, enabled: true, remind: true,
+  } }));
+  expect(created.status).toBe(201);
+  expect((await root.fetch(scan, { ...json({}), headers: { origin: 'http://localhost' } })).status).toBe(400);
+
+  const store = app.container.resolve(inAppNotificationStoreToken);
+  // 只在站内信存储边界制造一次确定失败；重试和审计走真实通知插件。
+  const fail = vi.spyOn(store, 'deliver').mockRejectedValueOnce(new Error('private-token-and-recipient@example.test'));
+  try {
+    const action = json({});
+    const first = await root.fetch(scan, action);
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Idempotency-Replayed')).toBe('false');
+    const result = await first.json();
+    expect(result).toEqual({ data: { status: 'planned', events: 1, summaries: 1 } });
+    const replay = await root.fetch(scan, action);
+    expect(replay.headers.get('Idempotency-Replayed')).toBe('true');
+    expect(await replay.json()).toEqual(result);
+    const later = await root.fetch(scan, json({}));
+    expect(await later.json()).toEqual({ data: { status: 'alreadyScanned', events: 0, summaries: 0 } });
+
+    const failed = await vi.waitFor(async () => {
+      const { data } = await (await root.fetch(`${history}?status=failed`)).json();
+      expect(data).toHaveLength(1);
+      return data[0] as { id: string };
+    });
+    const detailPath = `${history}/${failed.id}`;
+    const detail = await (await root.fetch(detailPath)).json();
+    expect(detail.data.items).toEqual([expect.objectContaining({ label: 'retry.example.test', channels: ['inbox'] })]);
+    expect(detail.data.channels).toEqual([{ channel: 'inbox', status: 'failed', deliveries: [expect.objectContaining({
+      status: 'failed', attemptCount: 1, errorCategory: 'storage', retryable: true,
+    })] }]);
+    expect(JSON.stringify(detail)).not.toContain('private-token-and-recipient');
+    expect((await reader.fetch(detailPath)).status).toBe(404);
+    expect(await (await reader.fetch(`${history}?kind=domains&status=failed`)).json()).toEqual({ data: [], meta: { hasMore: false } });
+    expect(await (await reader.fetch('/inventoryReminders/historyResources?kind=domains&q=retry')).json()).toEqual({ data: [], meta: { hasMore: false } });
+
+    const { id, attemptCount, updatedAt } = detail.data.channels[0].deliveries[0] as { id: string; attemptCount: number; updatedAt: string };
+    const retry = `${detailPath}/deliveries/${id}/retry`;
+    const body = { attemptCount, updatedAt, reason: 'Inbox database recovered' };
+    expect((await reader.fetch(retry, json(body))).status).toBe(403);
+    expect((await root.fetch(`${detailPath}/deliveries/${randomUUID()}/retry`, json(body))).status).toBe(409);
+    const response = await root.fetch(retry, json(body));
+    expect(response.status).toBe(200);
+    expect((await root.fetch(retry, json(body))).status).toBe(409);
+    await vi.waitFor(async () => {
+      expect(await (await root.fetch(`${history}?status=accepted`)).json()).toMatchObject({ data: [{ id: failed.id, inboxStatus: 'accepted' }] });
+    });
+    expect(await (await root.fetch(`${history}?status=failed`)).json()).toEqual({ data: [], meta: { hasMore: false } });
+    expect(await (await root.fetch(`/notifications/deliveries/${id}`)).json()).toMatchObject({ data: {
+      delivery: { status: 'accepted', attemptCount: 2 }, retryAudits: [{ resolution: { reason: body.reason } }],
+    } });
+    expect(fail).toHaveBeenCalledTimes(2);
+  } finally {
+    fail.mockRestore();
   }
 });

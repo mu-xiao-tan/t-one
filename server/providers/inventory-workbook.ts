@@ -520,6 +520,7 @@ function encodeExcelText(text: string): string {
 }
 
 const recordIdField: InventoryField = { key: 'id', label: ['Record ID', '记录 ID'], type: 'text' };
+const assigneeNameField: InventoryField = { key: 'assigneeName', label: ['Assignee display name', '负责人显示名'], type: 'text' };
 
 export async function writeInventoryWorkbook(
   kind: InventoryKind,
@@ -528,6 +529,7 @@ export async function writeInventoryWorkbook(
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (records.length > maxWorkbookRows) throw exportError(`A workbook can hold at most ${maxWorkbookRows} records; narrow the filters.`);
   const fields = inventory[kind].fields.filter(({ key }) => allowedFields.includes(key));
+  if (allowedFields.includes(assigneeNameField.key)) fields.push(assigneeNameField);
   if (allowedFields.includes(recordIdField.key)) fields.push(recordIdField);
   if (!fields.length) throw exportError('There are no fields available for this workbook.');
   const workbook = new ExcelJS.Workbook();

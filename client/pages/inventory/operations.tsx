@@ -7,11 +7,12 @@ import { Alert, AlertDescription } from '#components/ui/alert';
 import { Button } from '#components/ui/button';
 import { Field, FieldError, FieldLabel } from '#components/ui/field';
 import { Input } from '#components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '#components/ui/select';
 import { Textarea } from '#components/ui/textarea';
 import { announceDataChange } from '#hooks/use-data-changes';
 import { useListData } from '#hooks/use-list-data';
 import type { InventoryKind } from '../../../shared/inventory.js';
-import type { MaintenanceRecord } from './detail.js';
+import { maintenanceResults, type MaintenanceInput, type MaintenanceRecord, type MaintenanceResult } from '../../../shared/server-maintenance.js';
 import { AccessFeedback, OperationDialog, OverlayCancel, ReadFeedback, useInventoryMutation } from './feedback.js';
 import { dateFromWire, dateToWire, inventoryPath, recordName, renewedDate, useInventoryAccess, useInventoryRoute, type InventoryDetail, type InventoryRecord } from './model.js';
 import { useInventoryFields } from './permissions.js';
@@ -34,7 +35,7 @@ function RecordOperation({ kind, id, operation }: { readonly kind: InventoryKind
   const record = request.data?.data;
   if (view.can && permission.can && record?.allowedActions?.[action] && !request.error) {
     if (operation === 'remove') return <RemoveForm kind={kind} title={title} record={record} />;
-    if (operation === 'maintenance' && allowed.fields?.edit.includes('notes')) return <MaintenanceForm title={title} record={record} />;
+    if (operation === 'maintenance' && kind === 'servers' && Object.hasOwn(record, 'notes') && allowed.fields?.edit.includes('notes')) return <MaintenanceForm title={title} record={record} />;
     if (operation === 'maintenance' || !allowed.fields?.edit.includes('expiresAt')) return <RouteDialog title={title} footer={<OverlayCancel />}>
       {allowed.fields ? <p>{t('inventory.errors.noWritableFields')}</p> : <ReadFeedback error={allowed.error} retry={allowed.retry} />}
     </RouteDialog>;
@@ -116,7 +117,7 @@ function MaintenanceForm({ record, title }: { readonly record: InventoryRecord; 
   const { t } = useTranslation();
   const toaster = useToaster();
   const id = useId();
-  const [defaults] = useState(() => ({ performedAt: dateToWire(new Date()), summary: '', notes: '' }));
+  const [defaults] = useState(() => ({ performedAt: dateToWire(new Date()), summary: '', notes: '', result: null as MaintenanceResult | null }));
   const [draft, setDraft] = useState(defaults);
   const [attempted, setAttempted] = useState(false);
   const path = `${inventoryPath('servers', record.id)}/maintenance`;
@@ -126,17 +127,18 @@ function MaintenanceForm({ record, title }: { readonly record: InventoryRecord; 
   const notes = draft.notes.trim();
   const summaryError = !summary ? t('inventory.errors.required') : summary.length > 1000 ? t('inventory.errors.textLength', { count: 1000 }) : undefined;
   const notesError = notes.length > 4000 ? t('inventory.errors.textLength', { count: 4000 }) : undefined;
+  const resultItems = maintenanceResults.map((value) => ({ value, label: t(`inventory.maintenance.results.${value}`) }));
   const errors = attempted ? {
     ...(date ? {} : { performedAt: { message: t('inventory.errors.invalidDate') } }),
+    ...(draft.result ? {} : { result: { message: t('inventory.errors.required') } }),
     ...(summaryError ? { summary: { message: summaryError } } : {}),
     ...(notesError ? { notes: { message: notesError } } : {}),
   } : {};
   async function save() {
-    const response = await mutation.run<{ data: MaintenanceRecord }, { performedAt: string; summary: string; notes: string | null }>({
-      performedAt: draft.performedAt, summary, notes: notes || null,
-    }, () => {
+    const snapshot = { performedAt: draft.performedAt, summary, notes: notes || null, result: draft.result };
+    const response = await mutation.run<{ data: MaintenanceRecord }, Omit<MaintenanceInput, 'result'> & { result: MaintenanceResult | null }>(snapshot, () => {
       setAttempted(true);
-      return Boolean(date && !summaryError && !notesError);
+      return Boolean(date && draft.result && !summaryError && !notesError);
     });
     if (!response) return false;
     announceDataChange({ scopes: [path] });
@@ -150,6 +152,18 @@ function MaintenanceForm({ record, title }: { readonly record: InventoryRecord; 
         <FieldLabel htmlFor={`${id}-date`}>{t('inventory.maintenance.performedAt')}</FieldLabel>
         <DatePicker id={`${id}-date`} value={date} disabled={disabled} onChange={(value) => setDraft((old) => ({ ...old, performedAt: value ? dateToWire(value) : '' }))} />
         {errors.performedAt ? <FieldError>{errors.performedAt.message}</FieldError> : null}
+      </Field>
+      <Field data-invalid={Boolean(errors.result) || undefined}>
+        <FieldLabel htmlFor={`${id}-result`}>{t('inventory.maintenance.result')}</FieldLabel>
+        <Select<MaintenanceResult> value={draft.result} items={resultItems} disabled={disabled} onValueChange={(result) => setDraft((old) => ({ ...old, result }))}>
+          <SelectTrigger id={`${id}-result`} className='w-full' data-field-path='result' aria-required='true' aria-invalid={Boolean(errors.result)} aria-describedby={errors.result ? `${id}-result-error` : undefined}>
+            <SelectValue placeholder={t('inventory.maintenance.selectResult')} />
+          </SelectTrigger>
+          <SelectContent alignItemWithTrigger={false}>
+            {resultItems.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {errors.result ? <FieldError id={`${id}-result-error`}>{errors.result.message}</FieldError> : null}
       </Field>
       <Field data-invalid={Boolean(errors.summary) || undefined}>
         <FieldLabel htmlFor={`${id}-summary`}>{t('inventory.maintenance.summary')}</FieldLabel>

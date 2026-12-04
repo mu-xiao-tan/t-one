@@ -161,7 +161,8 @@ function ledgerRow(
   kind: InventoryKind,
   row: BasicDataPackage['tables'][InventoryKind][number],
 ) {
-  const { id, updatedAt, ...values } = row;
+  const { id, updatedAt, ...fields } = row;
+  const { createdAt, ...values } = { createdAt: null, ...fields };
   const input = Object.fromEntries(
     Object.entries(values).map(([field, value]) => [
       ledgerField(field),
@@ -172,6 +173,7 @@ function ledgerRow(
   const normalized = inventoryValues(kind, input, Object.keys(input), true);
   return {
     id,
+    createdAt,
     updatedAt,
     ...Object.fromEntries(
       Object.entries(values).map(([field, value]) => [
@@ -193,7 +195,7 @@ export async function importBasicData(
   const { tables } = snapshot;
   validateReferences(tables);
   if (
-    snapshot.version === 2 &&
+    snapshot.version !== 1 &&
     !snapshot.reminderPolicy &&
     (snapshot.tables.servers.some(({ remind }) => remind) ||
       snapshot.tables.domains.some(({ remind }) => remind)) &&
@@ -237,7 +239,7 @@ export async function importBasicData(
     if (name !== 'domainServers' && name !== 'dockerDeployments')
       count += rows.length;
   }
-  const policy = snapshot.version === 2 ? snapshot.reminderPolicy : null;
+  const policy = snapshot.version === 1 ? null : snapshot.reminderPolicy;
   if (policy) {
     // 只在尚未配置的目标写入；导入本身不触发外部投递。
     await writeReminderPolicy(tx, null, {
