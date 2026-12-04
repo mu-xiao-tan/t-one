@@ -86,3 +86,24 @@ describeMigration('202612040001_add_host_agent_resource_snapshot', {
     expect(await connection.repository('infraHostAgentUpdates').findOne({ filter: { id: existingUpdate.id } })).toMatchObject(existingUpdate);
   },
 });
+
+describeMigration('202612040005_create_host_agent_monitoring', {
+  sources,
+  async before({ connection }) {
+    await connection.query.insertInto('infraServers').values(server).execute();
+    await connection.repository('infraHostAgentBindings').createOne({ values: existingBinding });
+  },
+  async up({ connection, expectCollection }) {
+    await expectCollection('infraHostMonitorSamples').toHaveIndex(['serverId', 'at']);
+    const values = { serverId: server.id, bindingId: existingBinding.id, at: 1_700_000_040_000, cpuPercent: 0 };
+    await connection.query.insertInto('infraHostMonitorSamples').values(values).execute();
+    await expect(connection.query.insertInto('infraHostMonitorSamples').values(values).execute()).rejects.toThrow();
+    expect(await connection.query.selectFrom('infraHostMonitorSamples').select(['cpuPercent', 'memoryPercent']).executeTakeFirst()).toEqual({ cpuPercent: 0, memoryPercent: null });
+  },
+  async down({ connection, expectCollection }) {
+    for (const suffix of ['Policies', 'Live', 'Samples', 'Rollups', 'Batches', 'AlertStates', 'Events']) {
+      await expectCollection(`infraHostMonitor${suffix}`).not.toExist();
+    }
+    expect(await connection.repository('infraHostAgentBindings').findOne({ filter: { id: existingBinding.id } })).toMatchObject(existingBinding);
+  },
+});

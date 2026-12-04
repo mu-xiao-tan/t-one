@@ -10,6 +10,7 @@ import enUS from '../../client/locales/en-US.js';
 import zhCN from '../../client/locales/zh-CN.js';
 import { AgentPanel } from '../../client/pages/host-agents/panel.js';
 import type { AgentUpdate, HostAgent } from '../../client/pages/host-agents/model.js';
+import type { MonitoringData, MonitoringPolicy } from '../../client/pages/host-agents/monitoring-model.js';
 import HostAgentSettings from '../../client/pages/settings/host-agents/index.js';
 
 const id = 'ab8aacaa-4a5d-4893-8910-bbcae26c590b';
@@ -282,4 +283,138 @@ it('submits an update wave only for selected, scoped servers and shows the wave 
   expect(await screen.findByText('Wave wave-test-1 was recorded. Servers selected: 1. Check the result on each server.')).toBeVisible();
   expect(screen.getByRole('checkbox', { name: 'Include Linux A in the update wave' })).not.toBeChecked();
   expect(writes).toEqual([{ body: { serverIds: [id], version: '1.2.3' }, key: expect.stringMatching(/^\d{13}\.[0-9a-f-]+$/u) }]);
+});
+
+const monitoringPath = `/${path}/monitoring`;
+const monitorEnd = Date.parse(lastSeen);
+const monitorUrl = 'https://www.nocobase.com/';
+const monitorPolicy: MonitoringPolicy = {
+  revision: 3,
+  processNames: ['nginx', 'worker'],
+  probeUrls: [monitorUrl],
+  thresholds: { cpu: 75, memory: null, disk: null },
+  notify: false,
+};
+
+it('reads scoped monitoring history, selects samples across a gap, and distinguishes stale, missing and unknown data', async () => {
+  const user = userEvent.setup();
+  const data: MonitoringData = {
+    windowEnd: monitorEnd,
+    policy: monitorPolicy,
+    live: {
+      at: monitorEnd - 60_000, receivedAt: monitorEnd - 40_000, revision: 3, stale: true,
+      resources: null,
+      processes: {
+        complete: false,
+        tracked: [{ name: 'nginx', state: 'running' }],
+        cpu: [{ pid: 12, name: 'nginx', cpuPercent: 5, rssBytes: 2_097_152 }],
+        memory: [{ pid: 12, name: 'nginx', cpuPercent: 5, rssBytes: 2_097_152 }],
+      },
+      probes: [{ url: monitorUrl, status: 302, durationMs: 123, error: null }],
+    },
+    historical: [
+      { at: monitorEnd - 240_000, spanSeconds: 60, cpu: { avg: 0, min: 0, max: 0, count: 1 }, memory: null, disk: null },
+      { at: monitorEnd - 60_000, spanSeconds: 60, cpu: { avg: 28, min: 28, max: 28, count: 1 }, memory: null, disk: null },
+    ],
+    events: [
+      { id: 'process-fault', key: 'process:worker', at: monitorEnd - 120_000, state: 'fault' },
+      { id: 'probe-recovered', key: `probe:${monitorUrl}`, at: monitorEnd - 60_000, state: 'recovered' },
+    ],
+  };
+  const requests = await renderAgent({
+    initial: state({ state: 'online', monitoringSupported: true }),
+    respond: (request) => {
+      const url = new URL(request.url);
+      if (!url.pathname.endsWith(monitoringPath)) return;
+      return Response.json({ data: url.searchParams.get('days') === '1' ? data : { ...data, historical: [], events: [] } });
+    },
+  });
+  const monitoring = within(await screen.findByRole('region', { name: 'Linux monitoring' }));
+  expect(await monitoring.findByRole('img', { name: 'Resource usage over time' })).toHaveAccessibleDescription(/Gaps indicate missing measurements/u);
+  expect(monitoring.getByText('Avg 28% · Min 28% · Max 28%')).toBeVisible();
+  await user.click(monitoring.getByRole('button', { name: 'Older sample' }));
+  expect(monitoring.getByText('Avg 0% · Min 0% · Max 0%')).toBeVisible();
+  expect(monitoring.getByRole('button', { name: 'Older sample' })).toBeDisabled();
+
+  const latest = within(monitoring.getByRole('region', { name: 'Latest monitoring report' }));
+  expect(latest.getByText('Stale report')).toBeVisible();
+  expect(latest.getByText('Received at').nextElementSibling?.firstElementChild).toHaveAttribute('datetime', new Date(monitorEnd - 40_000).toISOString());
+  expect(latest.getByText('worker').closest('li')).toHaveTextContent('Unknown');
+  expect(latest.getByText('Failed (HTTP 302)').parentElement).toHaveTextContent(/Latency: 123\s*ms/u);
+  expect(latest.getByText('2 MiB')).toBeVisible();
+  const events = within(monitoring.getByRole('region', { name: 'Fault and recovery events' }));
+  expect(events.getByText('Process: worker').closest('li')).toHaveTextContent('Fault');
+  expect(events.getByText(`HTTPS probe: ${monitorUrl}`).closest('li')).toHaveTextContent('Recovered');
+
+  const range = monitoring.getByRole('combobox', { name: 'History range' });
+  await user.click(range);
+  await user.click(await screen.findByRole('option', { name: 'Last 7 days' }));
+  expect(await monitoring.findByText('No resource samples in this range.')).toBeVisible();
+  expect(monitoring.queryByRole('img', { name: 'Resource usage over time' })).not.toBeInTheDocument();
+  await user.click(range);
+  await user.click(await screen.findByRole('option', { name: 'Last 30 days' }));
+  expect(await monitoring.findByText('No resource samples in this range.')).toBeVisible();
+  expect(requests.filter((request) => request.includes(monitoringPath))).toEqual([
+    `GET /api${monitoringPath}?days=1`, `GET /api${monitoringPath}?days=7`, `GET /api${monitoringPath}?days=30`,
+  ]);
+});
+
+it('saves a scoped policy without fabricating an Agent acknowledgement', async () => {
+  const user = userEvent.setup();
+  const writes: unknown[] = [];
+  let policy = monitorPolicy;
+  const data: MonitoringData = { windowEnd: monitorEnd, policy, live: null, historical: [], events: [] };
+  await renderAgent({
+    initial: state({ state: 'online', monitoringSupported: true, capabilities: { bind: false, configure: true, update: false, history: false } }),
+    route: `${settings}?server=${id}`,
+    respond: async (request) => {
+      if (!new URL(request.url).pathname.endsWith(monitoringPath)) return;
+      if (request.method === 'GET') return Response.json({ data: { ...data, policy } });
+      writes.push({ body: await request.json(), key: request.headers.get('Idempotency-Key') });
+      policy = { revision: 4, processNames: ['nginx', 'db'], probeUrls: [monitorUrl], thresholds: { cpu: null, memory: 87.5, disk: 0 }, notify: true };
+      return Response.json({ data: policy });
+    },
+  });
+  const editor = within(await screen.findByRole('region', { name: 'Linux monitoring policy' }));
+  const names = await editor.findByRole('textbox', { name: 'Process names' });
+  const probes = editor.getByRole('textbox', { name: 'HTTPS probe URLs' });
+  const save = editor.getByRole('button', { name: 'Save monitoring policy' });
+  expect(names).toHaveValue('nginx\nworker');
+  expect(save).toBeDisabled();
+
+  await user.clear(probes);
+  await user.type(probes, 'http://not-https.net');
+  await user.click(save);
+  expect(await editor.findByText(/Enter up to 4 distinct public HTTPS URLs/u)).toBeVisible();
+  expect(writes).toEqual([]);
+
+  await user.clear(probes);
+  await user.type(probes, monitorUrl);
+  await user.clear(names);
+  await user.type(names, 'nginx{Enter}db');
+  await user.clear(editor.getByRole('textbox', { name: 'CPU usage' }));
+  await user.type(editor.getByRole('textbox', { name: 'Memory usage' }), '87.5');
+  await user.type(editor.getByRole('textbox', { name: 'Root filesystem (/) usage' }), '0');
+  await user.click(editor.getByRole('checkbox', { name: 'Send inbox notifications' }));
+  await user.click(save);
+
+  expect(await editor.findByText('Saved revision 4')).toBeVisible();
+  expect(editor.getByText('Awaiting Agent report')).toBeVisible();
+  expect(editor.queryByText('Reported by Agent')).not.toBeInTheDocument();
+  expect(save).toBeDisabled();
+  expect(writes).toEqual([{
+    body: { expectedRevision: 3, processNames: ['nginx', 'db'], probeUrls: [monitorUrl], thresholds: { cpu: null, memory: 87.5, disk: 0 }, notify: true },
+    key: expect.stringMatching(/^\d{13}\.[0-9a-f-]+$/u),
+  }]);
+});
+
+it('does not request or show a monitoring editor for a visible Linux binding without configure access', async () => {
+  const requests = await renderAgent({
+    initial: state({ state: 'online', monitoringSupported: true }),
+    route: `${settings}?server=${id}`,
+  });
+  const panel = within(await screen.findByRole('region', { name: 'Host Agent' }));
+  expect(panel.getByText('Online')).toBeVisible();
+  expect(panel.queryByRole('region', { name: 'Linux monitoring policy' })).not.toBeInTheDocument();
+  expect(requests.some((request) => request.includes(monitoringPath))).toBe(false);
 });

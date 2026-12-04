@@ -27,7 +27,8 @@ type Policy struct {
 	Update          *Update `json:"update"`
 
 	// 旧服务端不声明此能力，客户端继续发送原有心跳。
-	AcceptsResourceSnapshot bool `json:"acceptsResourceSnapshot"`
+	AcceptsResourceSnapshot bool              `json:"acceptsResourceSnapshot"`
+	Monitoring              *MonitoringPolicy `json:"-"`
 }
 
 type Heartbeat struct {
@@ -82,6 +83,10 @@ func ServerURL(value string) (string, error) {
 }
 
 func post[T any](ctx context.Context, t *Transport, server, path, credential string, payload any) (T, error) {
+	return postWithStatus[T](ctx, t, server, path, credential, payload, true)
+}
+
+func postWithStatus[T any](ctx context.Context, t *Transport, server, path, credential string, payload any, allowCreated bool) (T, error) {
 	var result struct {
 		Data *T `json:"data"`
 	}
@@ -110,7 +115,7 @@ func post[T any](ctx context.Context, t *Transport, server, path, credential str
 		return zero, fmt.Errorf("无法与天王看板建立安全连接")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+	if resp.StatusCode != http.StatusOK && !(allowCreated && resp.StatusCode == http.StatusCreated) {
 		return zero, &HTTPError{Status: resp.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
@@ -133,7 +138,18 @@ func (t *Transport) Enroll(ctx context.Context, server, token string) (string, e
 }
 
 func (t *Transport) Heartbeat(ctx context.Context, server, credential string, payload Heartbeat) (Policy, error) {
-	return post[Policy](ctx, t, server, "heartbeat", credential, payload)
+	data, err := post[struct {
+		Policy
+		Monitoring json.RawMessage `json:"monitoring"`
+	}](ctx, t, server, "heartbeat", credential, payload)
+	// An absent (old server) or malformed extension must not change heartbeat behavior.
+	if err == nil && payload.OS == "linux" && len(data.Monitoring) != 0 {
+		var policy *MonitoringPolicy
+		if json.Unmarshal(data.Monitoring, &policy) == nil && policy != nil && policy.valid() {
+			data.Policy.Monitoring = policy
+		}
+	}
+	return data.Policy, err
 }
 
 func (t *Transport) UpdatePolicy(ctx context.Context, server, credential string) (*Update, error) {

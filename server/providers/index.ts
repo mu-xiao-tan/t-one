@@ -1,3 +1,4 @@
+import HostAgentMonitoringAlertsProvider from './host-agent-monitor-alerts.js';
 import HostAgentProvider from './host-agent-permissions.js';
 import InventoryPermissions from './inventory-permissions.js';
 import InventoryRemindersProvider from './inventory-reminders.js';
@@ -11,6 +12,7 @@ const serviceProviders: readonly ApplicationServiceProviderConstructor[] = [
   InventoryPermissions,
   InventoryRemindersProvider,
   HostAgentProvider,
+  HostAgentMonitoringAlertsProvider,
 ];
 
 export default serviceProviders;

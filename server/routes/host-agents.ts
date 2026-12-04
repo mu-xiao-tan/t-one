@@ -15,6 +15,7 @@ import { HostAgentAccess, hostAgentsToken, type HostAgentAction } from '../provi
 import { agentError, credentialPattern, invalidCredential } from '../providers/host-agent-state.js';
 import InventoryService from '../providers/inventory.js';
 import { denied, missing } from '../providers/inventory-validation.js';
+import { monitoringBatch, monitoringInput, monitoringPolicy, monitoringQuery, monitoringResponse } from './host-agent-monitoring-schemas.js';
 import {
   assignInput, configureInput, definitionResponse, detailResponse, emptyInput, heartbeatInput, heartbeatResponse,
   historyMeta, historyQuery, historyResponse, inviteInput, operationHeader, policyResponse, resultInput,
@@ -33,6 +34,9 @@ const noStore = createMiddleware<RouteEnv>(async (c, next) => {
 });
 const smallBody = bodyLimit({ maxSize: 4_096, onError: (c) => apiErrorHandler(
   new ApiError({ status: 'INVALID_ARGUMENT', httpStatus: 413, reason: 'BODY_TOO_LARGE', domain: 'hostAgents', message: 'The host Agent body exceeds 4096 bytes.' }), c,
+) });
+const monitoringBody = bodyLimit({ maxSize: 16_384, onError: (c) => apiErrorHandler(
+  new ApiError({ status: 'INVALID_ARGUMENT', httpStatus: 413, reason: 'BODY_TOO_LARGE', domain: 'hostAgents', message: 'The monitoring report exceeds 16384 bytes.' }), c,
 ) });
 const deviceTimeout = createMiddleware<RouteEnv>(async (_c, next) => {
   const timer = new AbortController();
@@ -80,6 +84,14 @@ export default defineApiRoutes((app: Application) => {
     security: [], responses: { '200': dataResponse(ok), '404': apiErrorResponse(404), '409': apiErrorResponse(409), ...deviceErrors },
   }), apiValidator('json', resultInput), async (c) => {
     await service.result(c.var.hostAgentCredential, c.req.valid('json'));
+    return c.json({ data: { ok: true } });
+  });
+  router.post('/hostAgents/v1/monitoring', noStore, deviceTimeout, bearer, monitoringBody, describeRoute({
+    tags, operationId: 'reportHostAgentMonitoring', summary: 'Persist a bound Linux Agent monitoring batch',
+    description: 'Requires a device Bearer credential. Exact batch replays are acknowledged after commit without writing or refreshing heartbeat.',
+    security: [], responses: { '200': dataResponse(ok), '400': apiErrorResponse(400), '409': apiErrorResponse(409), ...deviceErrors },
+  }), apiValidator('json', monitoringBatch), async (c) => {
+    await service.reportMonitoring(c.var.hostAgentCredential, c.req.valid('json'));
     return c.json({ data: { ok: true } });
   });
 
@@ -204,6 +216,34 @@ export default defineApiRoutes((app: Application) => {
   }), apiValidator('param', serverParams), apiValidator('query', historyQuery), async (c) => {
     const { page, pageSize } = c.req.valid('query');
     return c.json(await service.history(page, pageSize, c.req.valid('param').serverId));
+  });
+  router.get('/hostAgents/:serverId/monitoring', ...browser, requireAccess(), describeRoute({
+    tags, operationId: 'getHostAgentMonitoring', summary: 'Read authorized monitoring for a server',
+    responses: { '200': dataResponse(monitoringResponse), ...recordErrors },
+  }), apiValidator('param', serverParams), apiValidator('query', monitoringQuery), async (c) => {
+    const data = await service.monitoring(c.req.valid('param').serverId, Number(c.req.valid('query').days));
+    return c.json({ data });
+  });
+  router.put('/hostAgents/:serverId/monitoring', ...browser, requireAccess('configure'), monitoringBody, describeRoute({
+    tags, operationId: 'configureHostAgentMonitoring', summary: 'Set scoped monitoring configuration for a Linux Agent',
+    responses: { '200': dataResponse(monitoringPolicy), ...mutationErrors },
+  }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', monitoringInput), async (c) => {
+    const { serverId } = c.req.valid('param');
+    const input = c.req.valid('json');
+    const principal = await protection.principal(c);
+    if (!principal) throw denied();
+    const connection = db.connection();
+    const authorize = () => authorizeMutation(c, connection, 'configure', serverId);
+    const result = await executeIdempotentMutation({
+      connection, principal, key: c.req.valid('header')['idempotency-key'], operation: `hostAgents/${serverId}/monitoring`, input,
+      authorize, authorizeReplay: authorize,
+      execute: async (tx) => {
+        await authorizeMutation(c, tx, 'configure', serverId);
+        return service.configureMonitoring(tx, serverId, input);
+      },
+    });
+    c.header('Idempotency-Replayed', String(result.replayed));
+    return c.json({ data: result.data });
   });
 
   const rootOnly = createMiddleware<RouteEnv>(async (c, next) => {

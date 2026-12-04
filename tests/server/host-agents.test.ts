@@ -7,6 +7,8 @@ import { databaseManagerToken } from '@nocobase/db';
 import { expect, vi } from 'vitest';
 import { z } from 'zod';
 import { createStandaloneServer } from '../../server/standalone.js';
+import { compactMonitoring } from '../../server/providers/host-agent-monitor-history.js';
+import { defaultMonitoringPolicy } from '../../server/routes/host-agent-monitoring-schemas.js';
 
 const test = createAppTest({
   createServer: createStandaloneServer,
@@ -137,6 +139,10 @@ test('uses both ordinary inventory scope and each management scope; device crede
   expect(await hidden.json()).not.toHaveProperty('data');
   expect((await ordinary.fetch(`${path(c)}/invite`, browserRequest({}))).status).toBe(404);
   expect((await ordinary.fetch(`${path(b)}/invite`, browserRequest({}))).status).toBe(403);
+  expect((await ordinary.fetch(`${path(b)}/monitoring`)).status).toBe(200);
+  expect((await ordinary.fetch(`${path(c)}/monitoring`)).status).toBe(404);
+  expect((await ordinary.fetch(`${path(b)}/monitoring`, browserRequest({}, 'PUT'))).status).toBe(403);
+  expect((await request(`${path(b)}/monitoring`, { headers: { Authorization: `Bearer ${viewOnlyCredential}` } })).status).toBe(401);
   expect(await (await ordinary.fetch(path(a))).json()).toMatchObject({ data: { capabilities: { bind: true, configure: false, update: false, history: false } } });
   const viewOnly = await ordinary.fetch(path(b));
   expect(viewOnly.status).toBe(200);
@@ -166,7 +172,7 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   const id = await createServer(admin, 'Agent configuration');
   const credential = await enroll(request, (await createInvite(admin, id)).token);
   const beat = (body: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest(body, credential));
-  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true } });
+  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, monitoring: defaultMonitoringPolicy } });
   const put = (body: unknown) => admin.fetch(`${path(id)}/config`, browserRequest(body, 'PUT'));
   expect((await put({ intervalSeconds: 4, expectedRevision: 0 })).status).toBe(400);
   expect((await put({ intervalSeconds: 3601, expectedRevision: 0 })).status).toBe(400);
@@ -179,14 +185,79 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online' } });
   await reason(await beat(ping(1, 30)), 400, 'HOST_AGENT_INVALID_ACK');
   await reason(await beat(ping(2, 5)), 400, 'HOST_AGENT_INVALID_ACK');
-  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true } });
+  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true, monitoring: defaultMonitoringPolicy } });
   await age20Seconds();
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect((await beat(ping(0, 30, '0.9.0'))).status).toBe(200);
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect(await (await put({ intervalSeconds: null, expectedRevision: 1 })).json()).toMatchObject({ data: { config: { revision: 2, intervalSeconds: null, appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
-  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true } });
+  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, monitoring: defaultMonitoringPolicy } });
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online', config: { revision: 2, appliedRevision: 2, effectiveIntervalSeconds: 45 } } });
+});
+
+test('acknowledges monitoring replays only for the device and keeps backfill out of current state', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Monitoring batch');
+  const other = await createServer(admin, 'Separate monitoring binding');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const heartbeat = () => request('/hostAgents/v1/heartbeat', deviceRequest(ping(), credential));
+  expect((await heartbeat()).status).toBe(200);
+  const policyPath = `${path(id)}/monitoring`;
+  const { revision, ...options } = defaultMonitoringPolicy;
+  const config = { ...options, expectedRevision: revision, processNames: ['postgres'], probeUrls: ['https://www.nocobase.com/'] };
+  const change = (input: unknown) => admin.fetch(policyPath, browserRequest(input, 'PUT'));
+  expect((await change({ ...config, probeUrls: ['https://127.0.0.1/'] })).status).toBe(400);
+  expect((await change({ ...config, probeUrls: ['https://www.nocobase.com:444/'] })).status).toBe(400);
+  expect((await change(config)).status).toBe(200);
+  await reason(await change(config), 409, 'HOST_AGENT_MONITORING_CONFIG_CHANGED');
+  expect(await (await heartbeat()).json()).toMatchObject({ data: { monitoring: { revision: 1, processNames: config.processNames, probeUrls: config.probeUrls } } });
+  const before = await (await admin.fetch(path(id))).json();
+  const at = Date.now();
+  const minute = Math.floor(at / 60_000) * 60_000;
+  const resources = { cpuPercent: 15, memoryPercent: null, rootDiskPercent: 60 };
+  const live = { at, revision: 1, resources, processes: { complete: false, cpu: [], memory: [], tracked: [{ name: 'postgres', state: 'stopped' }] },
+    probes: [{ url: config.probeUrls[0], status: 204, durationMs: 23, error: null }] };
+  const first = { id: randomUUID(), samples: [{ ...resources, at: minute - 60_000 }], live };
+  const send = (body: unknown, token = credential) => request('/hostAgents/v1/monitoring', deviceRequest(body, token));
+  expect((await send(first, '')).status).toBe(401);
+  expect(await (await send(first)).json()).toEqual({ data: { ok: true } });
+  expect(await (await send(first)).json()).toEqual({ data: { ok: true } });
+  await reason(await send({ ...first, samples: [], live: { ...live, at: at - 1 } }), 409, 'HOST_AGENT_MONITORING_BATCH_MISMATCH');
+  const old = { id: randomUUID(), samples: [{ ...resources, at: minute - 120_000 }, { ...resources, at: minute - 60_000, cpuPercent: 99 }], live: { ...live, at: at - 60_000 } };
+  expect(await (await send(old)).json()).toEqual({ data: { ok: true } });
+  const data = (await (await admin.fetch(policyPath)).json()).data;
+  expect(data.live).toMatchObject({ at, stale: false, processes: { tracked: [{ name: 'postgres', state: 'unknown' }] }, probes: live.probes });
+  expect(data.historical).toEqual([minute - 120_000, minute - 60_000].map((time) => ({
+    at: time, spanSeconds: 60, cpu: { avg: 15, min: 15, max: 15, count: 1 }, memory: null,
+    disk: { avg: 60, min: 60, max: 60, count: 1 },
+  })));
+  expect(data.events).toEqual([]);
+  expect((await (await admin.fetch(path(id))).json()).data.lastSeen).toBe(before.data.lastSeen);
+  const readOther = await admin.fetch(`${path(other)}/monitoring`);
+  expect(await readOther.json()).toMatchObject({ data: { historical: [], live: null } });
+  expect((await admin.fetch(`${path(id)}/revoke`, browserRequest({}))).status).toBe(200);
+  expect((await send(first)).status).toBe(401);
+});
+
+test('compacts minute values into weighted ten-minute history and expires old data', async ({ app, testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Monitoring retention');
+  const token = await enroll(request, (await createInvite(admin, id)).token);
+  expect((await request('/hostAgents/v1/heartbeat', deviceRequest(ping(), token))).status).toBe(200);
+  const day = 86_400_000;
+  const now = Date.now();
+  const at = Math.floor((now - 6 * day) / 600_000) * 600_000;
+  const samples = [0, 20, null].map((value, i) => ({ at: at + i * 60_000, cpuPercent: value, memoryPercent: null, rootDiskPercent: value }));
+  expect((await request('/hostAgents/v1/monitoring', deviceRequest({ id: randomUUID(), samples }, token))).status).toBe(200);
+  const db = app.container.resolve(databaseManagerToken);
+  await compactMonitoring(db, now + 2 * day);
+  await compactMonitoring(db, now + 2 * day);
+  const view = await admin.fetch(`${path(id)}/monitoring?days=30`);
+  const tally = { avg: 10, min: 0, max: 20, count: 2 };
+  expect(await view.json()).toMatchObject({ data: { historical: [{ at, spanSeconds: 600, cpu: tally, memory: null, disk: tally }] } });
+  expect(await db.query().selectFrom('infraHostMonitorSamples').where('serverId', '=', id).exists()).toBe(false);
+  await compactMonitoring(db, now + 31 * day);
+  expect(await (await admin.fetch(`${path(id)}/monitoring?days=30`)).json()).toMatchObject({ data: { historical: [] } });
 });
 
 test('keeps only the latest accepted resource snapshot and ages it independently of liveness', async ({ app, testApp, request }) => {
