@@ -67,6 +67,8 @@ describe('app client routes', () => {
     // The landing page opted out of page authorization, so they are reachable by every signed-in user.
     expect(pageAuthorizations(resolved.routes)).toEqual([
       { name: 'home', authorizedAs: null },
+      { name: 'home-renewal-domains', authorizedAs: 'infraBook.domains' },
+      { name: 'home-renewal-servers', authorizedAs: 'infraBook.servers' },
       ...[
         ['service-providers', 'infraBook.serviceProviders'],
         ['servers', 'infraBook.servers'],

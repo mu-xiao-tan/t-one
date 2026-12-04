@@ -11,15 +11,15 @@ import { inventoryPath, recordName, useInventoryAccess, type InventoryList } fro
 type RelatedKind = 'deployments' | 'dockers';
 const previewSize = 5;
 
-export function ServerResources({ id }: { readonly id: string }) {
+export function ServerResources({ id, allowCreate }: { readonly id: string; readonly allowCreate: boolean }) {
   const { t } = useTranslation();
   const deployments = useRelatedView('deployments');
   const dockers = useRelatedView('dockers');
   if (!deployments && !dockers) return null;
   return <section className='flex flex-col gap-4 border-t pt-4'>
     <h3 className='text-base font-medium'>{t('inventory.related')}</h3>
-    {deployments ? <RelatedRecords kind='deployments' serverId={id} /> : null}
-    {dockers ? <RelatedRecords kind='dockers' serverId={id} /> : null}
+    {deployments ? <RelatedRecords kind='deployments' serverId={id} allowCreate={allowCreate} /> : null}
+    {dockers ? <RelatedRecords kind='dockers' serverId={id} allowCreate={allowCreate} /> : null}
   </section>;
 }
 
@@ -29,11 +29,11 @@ function useRelatedView(kind: RelatedKind) {
   return page.can && view.can;
 }
 
-function RelatedRecords({ kind, serverId }: { readonly kind: RelatedKind; readonly serverId: string }) {
+function RelatedRecords({ kind, serverId, allowCreate }: { readonly kind: RelatedKind; readonly serverId: string; readonly allowCreate: boolean }) {
   const { t } = useTranslation();
   const { search } = useLocation();
   const summaryField = kind === 'dockers' ? 'image' : 'description';
-  const create = useInventoryAccess(kind, 'create');
+  const create = useInventoryAccess(kind, 'create', allowCreate);
   const path = inventoryPath(kind);
   const [page, setPage] = useState(1);
   const filter = new URLSearchParams({ serverId });
@@ -45,7 +45,7 @@ function RelatedRecords({ kind, serverId }: { readonly kind: RelatedKind; readon
     <section aria-label={t(`inventory.${kind}.title`)} className='flex flex-col gap-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <h4 className='text-sm font-medium'>{t(`inventory.${kind}.title`)}</h4>
-        {create.can ? <Button variant='outline' nativeButton={false} render={<Link to={{ pathname: `${kind}/new`, search }} />}>{t(`inventory.${kind}.new`)}</Button> : null}
+        {allowCreate && create.can ? <Button variant='outline' nativeButton={false} render={<Link to={{ pathname: `${kind}/new`, search }} />}>{t(`inventory.${kind}.new`)}</Button> : null}
       </div>
       {!result ? <ReadFeedback identity={`${path}:${serverId}`} error={request.error} retry={request.reload} /> : result.data.length ? (
         <ul className='divide-y rounded-md border text-sm'>

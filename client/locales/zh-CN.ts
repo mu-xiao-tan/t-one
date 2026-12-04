@@ -95,6 +95,9 @@ const zhCN: AppResource = {
     showIntro: '显示看板介绍',
     renewals: {
       title: '续费概览',
+      category: '到期状态',
+      total: '合计',
+      openInventory: '在台账中打开',
       records: '待处理续费',
       status: { expired: '已过期', today: '今日到期', upcoming: '未来 30 天到期' },
       empty: '当前没有需要续费的记录。',

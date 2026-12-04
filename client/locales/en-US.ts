@@ -110,6 +110,9 @@ const enUS = {
     showIntro: 'Show dashboard introduction',
     renewals: {
       title: 'Renewal overview',
+      category: 'Due status',
+      total: 'Total',
+      openInventory: 'Open in inventory',
       records: 'Renewal queue',
       status: { expired: 'Overdue', today: 'Due today', upcoming: 'Due within 30 days' },
       empty: 'No renewals are due in this window.',

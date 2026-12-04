@@ -61,6 +61,8 @@ export const permissionWorkspaceSelection: PermissionWorkspaceSelection = {
     },
   ],
   pages: {
+    'home-renewal-domains': { primary: [inventoryResource('domains')] },
+    'home-renewal-servers': { primary: [inventoryResource('servers')], related: [inventoryResource('deployments'), inventoryResource('dockers')] },
     ...Object.fromEntries(inventoryKinds.map((kind) => [inventoryRoutes[kind], {
       primary: [inventoryResource(kind)],
       related: [

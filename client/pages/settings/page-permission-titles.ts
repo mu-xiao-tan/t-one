@@ -10,6 +10,9 @@ const common: readonly InventoryOverlay[] = ['new', 'detail', 'detail-edit', 'ed
  * Do not add navigation/breadcrumbs or change authorization ids just to name a permission.
  */
 export const pagePermissionTitles: PagePermissionTitles = {
+  // 首页抽屉沿用台账页面授权；角色列表使用台账名称，不增加独立权限。
+  'home-renewal-domains': 'inventory.domains.title',
+  'home-renewal-servers': 'inventory.servers.title',
   'servers-detail-deployments-new': overlayTitle('deployments', 'new'),
   'servers-detail-dockers-new': overlayTitle('dockers', 'new'),
   ...Object.fromEntries(inventoryKinds.flatMap((kind) => {

@@ -92,6 +92,13 @@ const appRoutes: AppClientRouteContribution = defineAppRoutes([
     name: 'home',
     navigation: { title: 'navigation.home', icon: Home },
     path: '/',
+    children: (['domains', 'servers'] as const).map((kind): PageRoute => ({
+      name: `home-renewal-${kind}`,
+      path: `renewals/${kind}/:id`,
+      authz: { resource: { type: 'page', id: inventoryResource(kind) }, action: 'access' },
+      presentation: { kind: 'drawer', title: overlayTitle(kind, 'detail') },
+      componentLoader: () => import('./pages/home/renewal-detail.js'),
+    })),
   },
   {
     name: 'inventoryNavigation',

@@ -1,10 +1,11 @@
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useLocale, useTranslation } from '@nocobase/i18n/client';
-import { ArrowUpRight, CalendarDays, Globe, Server } from 'lucide-react';
+import { ArrowUpRight, CalendarDays } from 'lucide-react';
 import { Link } from 'react-router';
 import { Button } from '#components/ui/button';
 import { StatusBadge } from '#components/status-badge';
 import { RecordLink } from '#components/record-link';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '#components/ui/table';
 import { useListData } from '#hooks/use-list-data';
 import type { InventoryList, ExpiryFilter } from '../inventory/model.js';
 
@@ -30,12 +31,16 @@ function useRenewalSource(kind: RenewalKind) {
   return { kind, active, expired, today, upcoming };
 }
 
+function bucketTotal(bucket: ReturnType<typeof useRenewalBucket>) {
+  return bucket.loading || bucket.error ? undefined : bucket.data?.meta.total;
+}
+
 export function Renewals() {
   const { t } = useTranslation();
   const { locale } = useLocale();
   const domains = useRenewalSource('domains');
   const servers = useRenewalSource('servers');
-  const sources = [domains, servers].filter((source) => source.active);
+  const sources = [servers, domains].filter((source) => source.active);
   if (sources.length === 0) return null;
   const pending = sources.some((source) => expiryStates.some((status) => source[status].loading));
   const failures = sources.flatMap((source) => expiryStates.map((status) => source[status])).filter((request) => request.error);
@@ -51,37 +56,53 @@ export function Renewals() {
     });
   })).sort((first, second) => first.date.localeCompare(second.date) || first.id.localeCompare(second.id)).slice(0, limit);
   const format = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' });
+  const formatCount = new Intl.NumberFormat(locale);
 
   return (
     <section aria-labelledby='renewal-overview' className='space-y-3'>
       <h2 id='renewal-overview' className='flex items-center gap-2 text-lg font-semibold tracking-tight'>
         <CalendarDays aria-hidden='true' className='size-4 text-primary' />{t('home.renewals.title')}
       </h2>
-      <div className='grid gap-3 lg:grid-cols-2'>
-        {sources.map((source) => {
-          const Icon = source.kind === 'domains' ? Globe : Server;
-          return (
-            <section key={source.kind} className='rounded-lg border bg-card text-card-foreground'>
-              <h3 className='flex items-center gap-2 border-b px-4 py-3 text-sm font-medium'><Icon aria-hidden='true' className='size-4 text-primary' />{t(`inventory.${source.kind}.title`)}</h3>
-              <ul className='grid grid-cols-3 divide-x'>
-                {expiryStates.map((status) => {
-                  const bucket = source[status];
-                  const total = bucket.loading || bucket.error ? undefined : bucket.data?.meta.total;
-                  return (
-                    <li key={status} className='min-w-0'>
-                      <Link to={`/${source.kind}?expiry=${status}`} className='group flex h-full flex-col justify-between gap-1 p-3 hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4'>
-                        <span className='flex items-center justify-between gap-1 text-xs leading-snug text-muted-foreground'>
-                          {t(`home.renewals.status.${status}`)}<ArrowUpRight aria-hidden='true' className='hidden size-3 shrink-0 group-hover:text-primary sm:block' />
-                        </span>
-                        <span className={`block text-2xl font-semibold tabular-nums ${status === 'expired' && total ? 'text-destructive' : 'text-foreground'}`}>{total ?? '—'}</span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          );
-        })}
+      <div className='overflow-hidden rounded-lg border bg-card text-card-foreground'>
+        <Table aria-labelledby='renewal-overview' className='table-fixed'>
+          <TableHeader className='bg-muted/50'>
+            <TableRow>
+              <TableHead scope='col' className='w-2/5 whitespace-normal'>{t('home.renewals.category')}</TableHead>
+              {sources.map(({ kind }) => (
+                <TableHead key={kind} scope='col' className='text-right whitespace-normal'>{t(`inventory.${kind}.title`)}</TableHead>
+              ))}
+              {sources.length > 1 ? <TableHead scope='col' className='text-right whitespace-normal'>{t('home.renewals.total')}</TableHead> : null}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {expiryStates.map((status) => {
+              const label = t(`home.renewals.status.${status}`);
+              const counts = sources.map((source) => bucketTotal(source[status]));
+              const total = counts.reduce<number | undefined>((sum, count) => sum === undefined || count === undefined ? undefined : sum + count, 0);
+              return (
+                <TableRow key={status}>
+                  <TableHead scope='row' className='h-auto py-2 whitespace-normal'>{label}</TableHead>
+                  {sources.map(({ kind }, index) => {
+                    const count = counts[index];
+                    return (
+                      <TableCell key={kind} className='p-1 text-right tabular-nums'>
+                        {count ? (
+                          <Link to={`/${kind}?expiry=${status}`} aria-label={`${t(`inventory.${kind}.title`)} · ${label}: ${formatCount.format(count)}`} className={`inline-flex min-h-8 items-center justify-end gap-1 rounded-md px-1.5 font-semibold hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring ${status === 'expired' ? 'text-destructive' : ''}`}>
+                            {formatCount.format(count)}
+                            <ArrowUpRight aria-hidden='true' className='hidden size-3 shrink-0 sm:block' />
+                          </Link>
+                        ) : <span className='px-1.5 text-muted-foreground'>{count === 0 ? '—' : '…'}</span>}
+                      </TableCell>
+                    );
+                  })}
+                  {sources.length > 1 ? (
+                    <TableCell className='text-right font-semibold tabular-nums'>{total ? formatCount.format(total) : <span className='text-muted-foreground'>{total === 0 ? '—' : '…'}</span>}</TableCell>
+                  ) : null}
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
       </div>
       {failures.length ? (
         <div role='alert' className='flex flex-wrap items-center gap-2 text-sm'>
@@ -96,7 +117,7 @@ export function Renewals() {
             {tasks.map(({ kind, id, label, date, status }) => (
               <li key={`${kind}:${id}`} className='grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-sm'>
                 <div className='min-w-0'>
-                  <RecordLink to={`/${kind}/${encodeURIComponent(id)}`} className='wrap-anywhere'>{label}</RecordLink>
+                  <RecordLink to={`/renewals/${kind}/${encodeURIComponent(id)}`} className='wrap-anywhere'>{label}</RecordLink>
                   <p className='text-xs text-muted-foreground'>{t(`inventory.${kind}.title`)}</p>
                 </div>
                 <div className='flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3'>

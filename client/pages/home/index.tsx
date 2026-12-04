@@ -2,7 +2,7 @@ import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useLocale, useTranslation } from '@nocobase/i18n/client';
 import { ArrowUpRight, Building2, Container, Globe, Network, Server } from 'lucide-react';
 import type { ReactElement } from 'react';
-import { Link } from 'react-router';
+import { Link, Outlet } from 'react-router';
 
 import { PageContainer } from '#components/page-container';
 import { inventoryKinds, type InventoryKind } from '../../../shared/inventory.js';
@@ -41,6 +41,7 @@ export default function HomePage(): ReactElement {
         {inventoryKinds.map((kind) => <InventoryShortcut key={kind} kind={kind} />)}
       </nav>
       <Renewals />
+      <Outlet />
     </PageContainer>
   );
 }

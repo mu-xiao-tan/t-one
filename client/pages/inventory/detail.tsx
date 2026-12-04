@@ -1,9 +1,10 @@
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useTranslation } from '@nocobase/i18n/client';
 import { useId } from 'react';
-import { Outlet } from 'react-router';
+import { Link, Outlet } from 'react-router';
 import { RouteDrawer } from '#components/route-drawer';
 import { RecordLink } from '#components/record-link';
+import { Button } from '#components/ui/button';
 import { useListData } from '#hooks/use-list-data';
 import { inventoryExpiryBounds } from '../../../shared/inventory-expiry.js';
 import { inventory, type InventoryField, type InventoryKind } from '../../../shared/inventory.js';
@@ -23,10 +24,18 @@ import { ServerResources } from './server-resources.js';
 
 export default function InventoryDetails() {
   const { kind, id = '' } = useInventoryRoute();
+  return <InventoryDetailDrawer kind={kind} id={id} />;
+}
+
+export function InventoryDetailDrawer({ kind, id, fromHome = false }: {
+  readonly kind: InventoryKind;
+  readonly id: string;
+  readonly fromHome?: boolean;
+}) {
   const { t } = useTranslation();
   const view = useInventoryAccess(kind, 'view');
-  const edit = useInventoryAccess(kind, 'edit');
-  const remove = useInventoryAccess(kind, 'delete');
+  const edit = useInventoryAccess(kind, 'edit', !fromHome);
+  const remove = useInventoryAccess(kind, 'delete', !fromHome);
   const { fields } = useInventoryFields();
   const path = inventoryPath(kind, id);
   const request = useListData<InventoryDetail>(path, { active: view.can && Boolean(id), scopes: [path] });
@@ -36,17 +45,24 @@ export default function InventoryDetails() {
     <RouteDrawer
       className={record && supportsExpiry(kind) ? 'inventory-expiry-drawer' : undefined}
       title={title}
-      headerActions={record ? <InventoryRowActions kind={kind} record={record} canEdit={edit.can} canDelete={remove.can} allowedFields={fields?.edit} detail /> : null}
-      footer={<OverlayCancel />}
+      headerActions={!fromHome && record ? <InventoryRowActions kind={kind} record={record} canEdit={edit.can} canDelete={remove.can} allowedFields={fields?.edit} detail /> : null}
+      footer={<>
+        <OverlayCancel />
+        {fromHome && record ? <Button nativeButton={false} render={<Link to={`/${inventoryRoutes[kind]}/${encodeURIComponent(id)}`} />}>
+          {t('home.renewals.openInventory')}
+        </Button> : null}
+      </>}
     >
-      {!view.can ? <AccessFeedback access={view} /> : record ? <DetailsBody key={record.id} kind={kind} record={record} canRecordMaintenance={edit.can && record.allowedActions?.edit === true && Boolean(fields?.edit.includes('notes'))} /> :
+      {!view.can ? <AccessFeedback access={view} /> : record ? <DetailsBody key={record.id} kind={kind} record={record} fromHome={fromHome} canRecordMaintenance={!fromHome && edit.can && record.allowedActions?.edit === true && Boolean(fields?.edit.includes('notes'))} /> :
         <ReadFeedback identity={path} error={request.error} retry={request.reload} />}
       <Outlet context={kind === 'servers' ? record?.id : undefined} />
     </RouteDrawer>
   );
 }
 
-function DetailsBody({ kind, record, canRecordMaintenance }: { readonly kind: InventoryKind; readonly record: InventoryRecord; readonly canRecordMaintenance: boolean }) {
+function DetailsBody({ kind, record, canRecordMaintenance, fromHome }: {
+  readonly kind: InventoryKind; readonly record: InventoryRecord; readonly canRecordMaintenance: boolean; readonly fromHome: boolean;
+}) {
   const { t } = useTranslation();
   const sectionId = useId();
   const today = supportsExpiry(kind) ? inventoryExpiryBounds().today : undefined;
@@ -77,9 +93,9 @@ function DetailsBody({ kind, record, canRecordMaintenance }: { readonly kind: In
           <dd><InventoryValue value={record.updatedAt} /></dd>
         </div>
       </dl> : null}
-      {kind === 'servers' ? <ServerResources id={record.id} /> : null}
+      {kind === 'servers' ? <ServerResources id={record.id} allowCreate={!fromHome} /> : null}
       {kind === 'servers' ? <ServerMaintenance id={record.id} canViewMaintenance={Object.hasOwn(record, 'notes')} canEdit={canRecordMaintenance} /> : null}
-      {kind === 'servers' ? <AgentPanel serverId={record.id} /> : null}
+      {kind === 'servers' && !fromHome ? <AgentPanel serverId={record.id} /> : null}
     </div>
   );
 }
