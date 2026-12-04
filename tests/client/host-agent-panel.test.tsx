@@ -2,11 +2,12 @@ import { apiClientToken } from '@nocobase/app-client';
 import { AuthenticationProvider, authenticationClientToken } from '@nocobase/app-plugin-authentication/client';
 import { AuthorizationClient, authorizationClientToken } from '@nocobase/app-plugin-authorization/client';
 import { answerApi, renderWithApp } from '@nocobase/app-testing/client';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router';
 import { expect, it } from 'vitest';
 import enUS from '../../client/locales/en-US.js';
+import zhCN from '../../client/locales/zh-CN.js';
 import { AgentPanel } from '../../client/pages/host-agents/panel.js';
 import type { AgentUpdate, HostAgent } from '../../client/pages/host-agents/model.js';
 import HostAgentSettings from '../../client/pages/settings/host-agents/index.js';
@@ -18,6 +19,9 @@ const lastSeen = '2026-12-02T12:00:00.000Z';
 const inviteExpiresAt = '2099-12-02T12:05:00.000Z';
 const token = 'one-time-e2e-fixture';
 const settings = '/settings/host-agents';
+const resourceSnapshot = {
+  cpuPercent: 0, memoryPercent: null, rootDiskPercent: 37.5, reportedAt: '2026-12-02T11:59:45.000Z', stale: false,
+} satisfies NonNullable<HostAgent['resourceSnapshot']>;
 
 function state(overrides: Partial<HostAgent> = {}): HostAgent {
   return {
@@ -29,10 +33,11 @@ function state(overrides: Partial<HostAgent> = {}): HostAgent {
   };
 }
 
-async function renderAgent({ initial, route = '/detail', serverAccess = true, respond }: {
+async function renderAgent({ initial, route = '/detail', serverAccess = true, locale = 'en-US', respond }: {
   initial: HostAgent;
   route?: string;
   serverAccess?: boolean;
+  locale?: 'en-US' | 'zh-CN';
   respond?: (request: Request, read: () => HostAgent, change: (agent: HostAgent) => void) => Response | Promise<Response> | undefined;
 }) {
   let agent = initial;
@@ -47,7 +52,11 @@ async function renderAgent({ initial, route = '/detail', serverAccess = true, re
     {
       route,
       namespace: 't-one',
-      namespaces: { 't-one': enUS },
+      namespaces: { 't-one': {
+        'en-US': async () => ({ default: enUS }),
+        'zh-CN': async () => ({ default: zhCN }),
+      } },
+      locale,
       fetch: async (request) => {
         const url = new URL(request.url);
         requests.push(`${request.method} ${url.pathname}${url.search}`);
@@ -93,6 +102,69 @@ it('shows the last known heartbeat without implying a server outage or enabling 
   expect(panel.getByText('Last heartbeat received').nextElementSibling?.firstElementChild).toHaveAttribute('datetime', lastSeen);
   expect(panel.queryByRole('button', { name: 'Revoke access' })).toBeNull();
   expect(panel.queryByRole('link', { name: 'Manage this Agent' })).toBeNull();
+});
+
+it('refreshes a Linux resource snapshot in place for a scoped viewer and distinguishes stale data from heartbeat loss', async () => {
+  const initial = state({ state: 'online' });
+  let current = initial;
+  await renderAgent({
+    initial,
+    respond: (request) => {
+      if (request.method === 'GET' && new URL(request.url).pathname.endsWith(`/${path}`)) {
+        return Response.json({ data: current });
+      }
+    },
+  });
+  const panel = within(await screen.findByRole('region', { name: 'Host Agent' }));
+  const resources = within(panel.getByRole('region', { name: 'Resource snapshot' }));
+  expect(resources.getByText('No resource sample reported yet.')).toBeVisible();
+  expect(resources.queryByText('CPU usage')).toBeNull();
+
+  current = { ...initial, resourceSnapshot };
+  fireEvent(document, new Event('visibilitychange'));
+  expect((await resources.findByText('CPU usage')).nextElementSibling).toHaveTextContent(/^0%$/u);
+  expect(resources.getByText('Memory usage').nextElementSibling).toHaveTextContent(/^—$/u);
+  expect(resources.getByText('Root filesystem (/) usage').nextElementSibling).toHaveTextContent(/^37\.5%$/u);
+  const timestamp = resources.getByText('Sample reported at').nextElementSibling?.firstElementChild;
+  expect(timestamp).toBeVisible();
+  expect(timestamp).toHaveAttribute('datetime', '2026-12-02T11:59:45.000Z');
+  expect(resources.queryByText('Stale')).toBeNull();
+  expect(resources.queryByText('No resource sample reported yet.')).toBeNull();
+
+  current = { ...initial, resourceSnapshot: { ...resourceSnapshot, stale: true } };
+  fireEvent(document, new Event('visibilitychange'));
+  expect(await resources.findByText('Stale')).toBeVisible();
+  expect(panel.getByText('Online')).toBeVisible();
+  expect(resources.getByText('Root filesystem (/) usage').nextElementSibling).toHaveTextContent(/^37\.5%$/u);
+  expect(resources.getByText('Sample reported at').nextElementSibling?.firstElementChild).toHaveAttribute('datetime', '2026-12-02T11:59:45.000Z');
+
+  current = { ...initial, resourceSnapshot: null };
+  fireEvent(document, new Event('visibilitychange'));
+  expect(await resources.findByText('No resource sample reported yet.')).toBeVisible();
+  expect(resources.queryByText('Stale')).toBeNull();
+});
+
+it('uses the app locale for resource labels', async () => {
+  await renderAgent({
+    initial: state({ state: 'online', resourceSnapshot: { ...resourceSnapshot, stale: true } }),
+    locale: 'zh-CN',
+  });
+  const resources = within(await screen.findByRole('region', { name: '资源快照' }));
+  expect(resources.getByText('已过期')).toBeVisible();
+  expect(resources.getByText('采集上报时间')).toBeVisible();
+  expect(resources.getByText('根文件系统（/）使用率').nextElementSibling).toHaveTextContent(/^37\.5%$/u);
+});
+
+it.each([
+  { location: 'management settings', route: `${settings}?server=${id}`, overrides: {}, connection: 'Online' },
+  { location: 'a Windows binding', route: '/detail', overrides: { os: 'windows' }, connection: 'Online' },
+  { location: 'an unbound server', route: '/detail', overrides: { state: 'unbound' as const }, connection: 'Not connected' },
+  { location: 'a revoked binding', route: '/detail', overrides: { state: 'revoked' as const }, connection: 'Revoked' },
+])('omits resource snapshots in $location', async ({ route, overrides, connection }) => {
+  await renderAgent({ initial: state({ state: 'online', resourceSnapshot, ...overrides }), route });
+  const panel = within(await screen.findByRole('region', { name: 'Host Agent' }));
+  expect(panel.getByText(connection)).toBeVisible();
+  expect(panel.queryByRole('region', { name: 'Resource snapshot' })).toBeNull();
 });
 
 it('scopes the settings list to the visible page in one status request and never loads an inaccessible Agent detail', async () => {

@@ -52,6 +52,11 @@ export type Binding = RepositoryRecord & {
   build: string | null;
   appliedRevision: number | null;
   effectiveIntervalSeconds: number | null;
+  resourceCpuPercent: number | null;
+  resourceMemoryPercent: number | null;
+  resourceRootDiskPercent: number | null;
+  resourceReportedAt: string | null;
+  resourceExpiresAt: string | null;
 };
 
 export type Update = RepositoryRecord & {
@@ -73,6 +78,11 @@ export type Heartbeat = {
   build: 'standard' | 'compat';
   appliedRevision: number;
   intervalSeconds: number;
+  resourceSnapshot?: {
+    cpuPercent: number | null;
+    memoryPercent: number | null;
+    rootDiskPercent: number | null;
+  };
 };
 
 export type ResultReport = { id: string; version: string; status: DeviceResult; message?: string };

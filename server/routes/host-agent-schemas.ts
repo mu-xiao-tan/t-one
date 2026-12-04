@@ -24,9 +24,18 @@ export const historyQuery = z.object({
 });
 export const emptyInput = z.strictObject({});
 export const inviteInput = z.strictObject({ token: z.string().max(47).regex(invitePattern) });
+const resourcePercent = z.number().min(0).max(100).nullable();
+const resourceSnapshot = z.strictObject({
+  cpuPercent: resourcePercent, memoryPercent: resourcePercent, rootDiskPercent: resourcePercent,
+});
 const heartbeatFields = { version: reportedVersion, arch: z.literal('amd64'), appliedRevision: revision, intervalSeconds };
 export const heartbeatInput = z.discriminatedUnion('os', [
-  z.strictObject({ ...heartbeatFields, os: z.literal('linux'), build: z.literal('standard') }),
+  z.strictObject({
+    ...heartbeatFields, os: z.literal('linux'), build: z.literal('standard'),
+    resourceSnapshot: resourceSnapshot.refine(({ cpuPercent, memoryPercent, rootDiskPercent }) =>
+      cpuPercent !== null || memoryPercent !== null || rootDiskPercent !== null,
+    ).optional(),
+  }),
   z.strictObject({ ...heartbeatFields, os: z.literal('windows'), build: z.enum(['standard', 'compat']) }),
 ]);
 export const resultInput = z.strictObject({
@@ -41,10 +50,13 @@ export const operationHeader = z.object({ 'idempotency-key': z.string().max(80) 
 export const summaryResponse = z.object({ state: z.enum(states), version: reportedVersion.nullable(), lastSeen: timestamp.nullable() });
 export const targetResponse = z.object({ id, version: stableVersion });
 export const policyResponse = z.object({ update: targetResponse.nullable() });
-export const heartbeatResponse = policyResponse.extend({ revision, intervalSeconds: intervalSeconds.nullable() });
+export const heartbeatResponse = policyResponse.extend({
+  revision, intervalSeconds: intervalSeconds.nullable(), acceptsResourceSnapshot: z.literal(true),
+});
 export const detailResponse = summaryResponse.extend({
   serverId: id, os: z.string().nullable(), arch: z.string().nullable(), build: z.string().nullable(),
   inviteExpiresAt: timestamp.nullable(),
+  resourceSnapshot: resourceSnapshot.extend({ reportedAt: timestamp, stale: z.boolean() }).nullable(),
   config: z.object({ revision, intervalSeconds: intervalSeconds.nullable(), appliedRevision: revision.nullable(), effectiveIntervalSeconds: intervalSeconds.nullable() }),
   update: targetResponse.extend({ waveId: id.nullable(), status: z.enum(['waiting', 'paused', 'unknown', ...deviceResults]), enabled: z.boolean(), updatedAt: timestamp, message: z.null() }).nullable(),
   capabilities: z.object({ bind: z.boolean(), configure: z.boolean(), update: z.boolean(), history: z.boolean() }),

@@ -9,6 +9,9 @@ import {
 } from './host-agent-state.js';
 
 const bindingFields = ['id', 'serverId', 'inviteExpiresAt', 'status', 'lifecycleVersion', 'lastSeen', 'version', 'os', 'arch', 'build', 'appliedRevision', 'effectiveIntervalSeconds'] as const;
+const bindingDetailFields = [
+  ...bindingFields, 'resourceCpuPercent', 'resourceMemoryPercent', 'resourceRootDiskPercent', 'resourceReportedAt', 'resourceExpiresAt',
+] as const;
 const summaryFields = ['target.serverId', 'binding.status', 'binding.version', 'binding.lastSeen', 'binding.effectiveIntervalSeconds'] as const;
 
 const stateConflict = () => agentError('ABORTED', 'HOST_AGENT_STATE_CHANGED', 'The host Agent state has changed.');
@@ -101,7 +104,10 @@ export default class HostAgents {
 
   async state(serverId: string, tx = this.db.connection()) {
     const target = await targetFor(tx, serverId);
-    const [binding, update] = await Promise.all([bindingFor(tx, target?.bindingId), updateFor(tx, target?.updateId)]);
+    const [binding, update] = await Promise.all([
+      target?.bindingId ? bindings(tx).findOne({ filter: { id: target.bindingId }, select: (select) => select.fields(...bindingDetailFields) }) : undefined,
+      updateFor(tx, target?.updateId),
+    ]);
     const now = Date.now();
     const summary = summarize(binding, now);
     // No device message is stored or reflected. An Agent may include paths, credentials or other host data in it.
@@ -112,6 +118,10 @@ export default class HostAgents {
     return {
       serverId, ...summary, os: binding?.os ?? null, arch: binding?.arch ?? null, build: binding?.build ?? null,
       inviteExpiresAt: binding?.status === 'invited' && Date.parse(binding.inviteExpiresAt) > now ? binding.inviteExpiresAt : null,
+      resourceSnapshot: binding?.status === 'active' && binding.resourceReportedAt && binding.resourceExpiresAt ? {
+        cpuPercent: binding.resourceCpuPercent, memoryPercent: binding.resourceMemoryPercent, rootDiskPercent: binding.resourceRootDiskPercent,
+        reportedAt: binding.resourceReportedAt, stale: now >= Date.parse(binding.resourceExpiresAt),
+      } : null,
       config: { revision: target?.revision ?? 0, intervalSeconds: target?.intervalSeconds ?? null,
         appliedRevision: binding?.appliedRevision ?? null, effectiveIntervalSeconds: binding?.effectiveIntervalSeconds ?? null },
       update: update && status ? { id: update.id, waveId: update.waveId, version: update.version, status, enabled: update.enabled, updatedAt: update.statusChangedAt, message: null } : null,
@@ -162,7 +172,10 @@ export default class HostAgents {
     const binding = await bindingFor(tx, target.bindingId);
     if (binding?.status !== 'active' && binding?.status !== 'invited') return;
     await this.runtime.fire(bindingLifecycle.name, binding.id, 'revoke', { actor, transaction: tx });
-    await bindings(tx).updateOne({ filter: { id: binding.id }, values: { activeServerId: null, inviteDigest: null, credentialDigest: null } });
+    await bindings(tx).updateOne({ filter: { id: binding.id }, values: {
+      activeServerId: null, inviteDigest: null, credentialDigest: null,
+      resourceCpuPercent: null, resourceMemoryPercent: null, resourceRootDiskPercent: null, resourceReportedAt: null, resourceExpiresAt: null,
+    } });
     const update = await updateFor(tx, target.updateId);
     if (update?.enabled) await this.pause(tx, update, actor);
     await audit(tx, serverId, actor, 'binding', 'revoke', { recordId: binding.id, from: binding.status, to: 'revoked' });
@@ -221,23 +234,35 @@ export default class HostAgents {
   }
 
   async heartbeat(credential: string, heartbeat: Heartbeat) {
-    const lastSeen = new Date().toISOString();
+    const receivedAt = Date.now();
+    const lastSeen = new Date(receivedAt).toISOString();
     return this.db.transaction(async (tx) => {
       const { binding, target, credentialDigest } = await this.authenticate(tx, credential);
       if (heartbeat.appliedRevision > target.revision || (heartbeat.appliedRevision === target.revision &&
         target.intervalSeconds !== null && heartbeat.intervalSeconds !== target.intervalSeconds)) {
         throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_INVALID_ACK', 'The reported configuration revision or interval is not valid for this device.');
       }
-      const { version, os, arch, build, appliedRevision, intervalSeconds } = heartbeat;
-      // An older in-flight heartbeat may still be acknowledged, but must not overwrite any portion of
-      // a newer accepted snapshot (including the version used to confirm an update).
-      const { updatedCount } = await tx.query.updateTable(bindingCollection).set({ lastSeen, version, os, arch, build, appliedRevision, effectiveIntervalSeconds: intervalSeconds })
+      const { version, os, arch, build, appliedRevision, intervalSeconds, resourceSnapshot } = heartbeat;
+      // 旧修订的心跳可以确认，但不能覆盖已接受的状态。未上报指标的心跳不延长样本有效期。
+      const { updatedCount } = await tx.query.updateTable(bindingCollection).set({
+        lastSeen, version, os, arch, build, appliedRevision, effectiveIntervalSeconds: intervalSeconds,
+        ...(resourceSnapshot && {
+          resourceCpuPercent: resourceSnapshot.cpuPercent,
+          resourceMemoryPercent: resourceSnapshot.memoryPercent,
+          resourceRootDiskPercent: resourceSnapshot.rootDiskPercent,
+          resourceReportedAt: lastSeen,
+          resourceExpiresAt: new Date(receivedAt + 3_000 * intervalSeconds).toISOString(),
+        }),
+      })
         .where('id', '=', binding.id).where('credentialDigest', '=', credentialDigest).where('status', '=', 'active')
         .where((eb) => eb.or([eb('lastSeen', 'is', null), eb('lastSeen', '<=', lastSeen)]))
         .where((eb) => eb.or([eb('appliedRevision', 'is', null), eb('appliedRevision', '<=', appliedRevision)]))
         .execute();
       if (!updatedCount && !(await bindings(tx).exists({ filter: { id: binding.id, credentialDigest, status: 'active' } }))) throw invalidCredential();
-      return { revision: target.revision, intervalSeconds: target.intervalSeconds, update: await this.offer(tx, target, binding.id) };
+      return {
+        revision: target.revision, intervalSeconds: target.intervalSeconds, update: await this.offer(tx, target, binding.id),
+        acceptsResourceSnapshot: true,
+      };
     });
   }
 

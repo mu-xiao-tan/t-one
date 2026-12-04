@@ -25,15 +25,26 @@ type Policy struct {
 	Revision        int     `json:"revision"`
 	IntervalSeconds *int    `json:"intervalSeconds"`
 	Update          *Update `json:"update"`
+
+	// 旧服务端不声明此能力，客户端继续发送原有心跳。
+	AcceptsResourceSnapshot bool `json:"acceptsResourceSnapshot"`
 }
 
 type Heartbeat struct {
-	Version         string `json:"version"`
-	OS              string `json:"os"`
-	Arch            string `json:"arch"`
-	Build           string `json:"build"`
-	AppliedRevision int    `json:"appliedRevision"`
-	IntervalSeconds int    `json:"intervalSeconds"`
+	Version          string            `json:"version"`
+	OS               string            `json:"os"`
+	Arch             string            `json:"arch"`
+	Build            string            `json:"build"`
+	AppliedRevision  int               `json:"appliedRevision"`
+	IntervalSeconds  int               `json:"intervalSeconds"`
+	ResourceSnapshot *ResourceSnapshot `json:"resourceSnapshot,omitempty"`
+}
+
+// ResourceSnapshot 中的 nil 表示单项暂不可用，与真实的 0% 区分。
+type ResourceSnapshot struct {
+	CPUPercent      *float64 `json:"cpuPercent"`
+	MemoryPercent   *float64 `json:"memoryPercent"`
+	RootDiskPercent *float64 `json:"rootDiskPercent"`
 }
 
 type UpdateResult struct {
