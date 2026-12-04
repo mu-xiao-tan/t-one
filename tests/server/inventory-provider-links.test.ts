@@ -236,6 +236,12 @@ test('uses only readable fields and relation edges for counts, list, detail, and
   expect(exported.fields).not.toContain('dnsProvider');
   await expect(service.list(authz.for({ principal }), 'servers', { providerId: provider, page: 1, pageSize: 20 }))
     .rejects.toMatchObject({ status: 'PERMISSION_DENIED' });
+  await expect(service.list(authz.for({ principal }), 'domains', { sort: 'registrar', page: 1, pageSize: 20 }))
+    .rejects.toMatchObject({ status: 'PERMISSION_DENIED' });
+  await expect(service.list(authz.for({ principal }), 'domains', { sort: 'createdAt', page: 1, pageSize: 20 }))
+    .rejects.toMatchObject({ status: 'PERMISSION_DENIED' });
+  await expect(service.expiryCounts(authz.for({ principal }), 'domains', {}))
+    .rejects.toMatchObject({ status: 'PERMISSION_DENIED' });
 });
 
 test('validates provider logo URLs, persists changes and clears them, and round-trips workbook cells as text', async ({ testApp }) => {

@@ -4,10 +4,12 @@ import { ApiError, mutationDigest } from '@nocobase/app-server/router';
 import type { AuthorizationContext } from '@nocobase/authorization/core';
 import type {
   CreateMutationValues, DatabaseConnection, DatabaseManager, FilterBuilder, FilterNode, PolicyScope,
-  RelationWriteNode, RepositoryPolicy, RepositoryRecord, SelectAst, UpdateMutationValues,
+  RelationWriteNode, RepositoryPolicy, RepositoryRecord, ScopedRepository, SelectAst, UpdateMutationValues,
 } from '@nocobase/db';
-import { inventoryExpiryBounds, type InventoryExpiryState } from '../../shared/inventory-expiry.js';
+import { inventoryExpiryBounds } from '../../shared/inventory-expiry.js';
+import { inventoryConditionOperators, inventorySortableField, type InventoryConditionGroup, type InventoryExpiryBucket } from '../../shared/inventory-query.js';
 import { inventory, inventoryKinds, supportsInventoryBatch, type InventoryField, type InventoryKind } from '../../shared/inventory.js';
+import { maintenanceResults, type MaintenanceInput, type MaintenanceRecord } from '../../shared/server-maintenance.js';
 import { providerLogoSource } from '../../shared/provider-logo-url.js';
 import { assertNoActiveHostAgents } from './host-agent-state.js';
 import {
@@ -15,22 +17,24 @@ import {
 } from './inventory-permissions.js';
 import type { InventoryFilters } from '../routes/inventory-filter-query.js';
 import {
-  denied, expiryChanged, invalidField, inventoryDatabaseError, inventoryValues, maxBatchIds,
-  missing, renewDate, validDate, workbookRowError,
+  denied, expiryChanged, invalidField, inventoryDatabaseError, inventoryIdPattern, inventoryValues, maxBatchIds,
+  missing, renewDate, userIdPattern, validDate, workbookRowError,
 } from './inventory-validation.js';
 
 export type InventoryAccess = AuthorizationContext;
 export type InventoryRecord = Record<string, unknown> & {
   id: string;
+  createdAt?: string | null;
   updatedAt?: string;
   relatedCounts?: Partial<Record<'servers' | 'domains', number>>;
 };
 export type InventoryChoices = { id: string; label: string; logoUrl?: string };
-export type MaintenanceRecord = { id: string; performedAt: string; summary: string; notes: string | null };
-type MaintenanceInput = Omit<MaintenanceRecord, 'id'>;
 
 type VisibleTarget = { collection: string; label: string; policy: RepositoryPolicy; scope: true | PolicyScope };
 type ReadModel = { policy: RepositoryPolicy; fields: InventoryField[]; select: SelectAst; targets: Map<string, VisibleTarget> };
+type InventoryPredicate = (filter: FilterBuilder) => FilterNode;
+type RelationSort = { key: string; label: string; scoped: boolean };
+const dateComparisons = { eq: 'on', ne: 'notOn', gt: 'after', gte: 'notBefore', lt: 'before', lte: 'notAfter' } as const;
 type WriteModel = {
   policy: RepositoryPolicy;
   view: RepositoryPolicy;
@@ -60,13 +64,15 @@ function providerIdFilter(relations: readonly string[], id: string) {
   return (b: FilterBuilder) => b.or(relations.map((key) => b.relation(key).some((related) => related.string('id').eq(id))));
 }
 
-function expiryPredicate(state: InventoryExpiryState, { today, through }: ReturnType<typeof inventoryExpiryBounds>) {
+function expiryPredicate(state: InventoryExpiryBucket, { today, through }: { today: string; through: string }) {
   return (b: FilterBuilder) => {
     const date = b.date('expiresAt');
     switch (state) {
       case 'today': return date.on(today);
       case 'expired': return date.before(today);
       case 'upcoming': return b.and([date.after(today), date.notAfter(through)]);
+      case 'missing': return date.empty();
+      case 'reminders': return b.boolean('remind').isTrue();
     }
   };
 }
@@ -102,6 +108,8 @@ function project(row: RepositoryRecord, fields: readonly InventoryField[]): Inve
   const record: InventoryRecord = { id: idOf(row) };
   if (row.updatedAt instanceof Date) record.updatedAt = row.updatedAt.toISOString();
   else if (typeof row.updatedAt === 'string') record.updatedAt = row.updatedAt;
+  if (row.createdAt instanceof Date) record.createdAt = row.createdAt.toISOString();
+  else if (typeof row.createdAt === 'string' || row.createdAt === null) record.createdAt = row.createdAt;
   for (const { key, type, target, multiple } of fields) {
     if (!Object.hasOwn(row, key)) continue;
     const value = row[key];
@@ -119,7 +127,15 @@ function project(row: RepositoryRecord, fields: readonly InventoryField[]): Inve
 function maintenanceRecord(row: RepositoryRecord): MaintenanceRecord {
   const performedAt = dateOnly(row.performedAt);
   if (!performedAt || typeof row.summary !== 'string') throw new Error('Maintenance projection is incomplete.');
-  return { id: idOf(row), performedAt, summary: row.summary, notes: typeof row.notes === 'string' ? row.notes : null };
+  const result = maintenanceResults.find((value) => value === row.result) ?? null;
+  const registeredAt = row.registeredAt instanceof Date ? row.registeredAt.toISOString()
+    : typeof row.registeredAt === 'string' ? row.registeredAt : null;
+  return {
+    id: idOf(row), performedAt, summary: row.summary, notes: typeof row.notes === 'string' ? row.notes : null,
+    result, registeredAt,
+    registrar: typeof row.registrarId === 'string' || typeof row.registrarName === 'string' || registeredAt !== null
+      ? { name: typeof row.registrarName === 'string' ? row.registrarName : null } : null,
+  };
 }
 
 export default class InventoryService {
@@ -200,7 +216,7 @@ export default class InventoryService {
     if (!root || !allowedColumn(root, 'id')) throw denied();
     const targets = await this.targets(access, fields);
     const projected: InventoryField[] = [];
-    const scalars = allowedColumn(root, 'updatedAt') ? ['id', 'updatedAt'] : ['id'];
+    const scalars = ['id', ...(['createdAt', 'updatedAt'].filter((key) => allowedColumn(root, key)))];
     const relationPolicy: Record<string, { scope: true | PolicyScope; fields: string[] }> = {};
     for (const field of fields) {
       const { key, target } = field;
@@ -210,9 +226,10 @@ export default class InventoryService {
       } else {
         const visible = targets.get(key);
         if (!visible) continue;
-        const existing = root === true ? true : root.relations[key];
+        const existing = root === true ? true : root.relations && root.relations[key];
         if (!existing || (existing !== true && ('kind' in existing || !existing.fields.includes('id')))) continue;
-        relationPolicy[key] = { scope: visible.scope, fields: ['id'] };
+        const canReadLabel = existing === true || existing.fields.includes(visible.label);
+        relationPolicy[key] = { scope: visible.scope, fields: !field.multiple && canReadLabel ? ['id', visible.label] : ['id'] };
       }
       projected.push(field);
     }
@@ -226,13 +243,13 @@ export default class InventoryService {
   }
 
   private filter(kind: InventoryKind, model: ReadModel, input: InventoryFilters) {
-    const { q, expiry, enabled, expiresFrom, expiresTo } = input;
+    const { q, expiry, enabled, expiresFrom, expiresTo, conditions } = input;
     const { fields, titleField } = inventory[kind];
     const requireField = (parameter: keyof InventoryFilters, key: string) => {
       if (!fields.some((field) => field.key === key)) throw invalidField(parameter, 'This filter is unavailable for this inventory.');
       if (!model.fields.some((field) => field.key === key)) throw denied();
     };
-    const clauses: ((filter: FilterBuilder) => FilterNode)[] = [];
+    const clauses: InventoryPredicate[] = [];
     // 标志既可能是地址也可能是缩略图数据，不参与关键词匹配。
     const textFields = model.fields.filter(({ key, type }) =>
       key !== 'logoUrl' && (type === 'text' || type === 'url' || type === 'multiline'),
@@ -253,6 +270,7 @@ export default class InventoryService {
     }
     if (expiry) {
       requireField('expiry', 'expiresAt');
+      if (expiry === 'reminders') requireField('expiry', 'remind');
       clauses.push(expiryPredicate(expiry, inventoryExpiryBounds()));
     }
     if (expiresFrom !== undefined) {
@@ -280,23 +298,118 @@ export default class InventoryService {
       // A hidden target cannot match, just like a nonexistent ID. Write eligibility (enabled) is irrelevant here.
       clauses.push((b) => b.relation(key).some((related) => related.string('id').eq(id)));
     }
+    if (conditions) clauses.push(this.advancedFilter(kind, model, conditions));
     return clauses.length ? (b: FilterBuilder) => b.and(clauses.map((clause) => clause(b))) : undefined;
+  }
+
+  private advancedFilter(kind: InventoryKind, model: ReadModel, root: InventoryConditionGroup): InventoryPredicate {
+    function group({ op, conditions }: InventoryConditionGroup): InventoryPredicate {
+      const predicates = conditions.map((condition): InventoryPredicate => {
+        if ('conditions' in condition) return group(condition);
+        const { field, op, value } = condition;
+        const definition = inventory[kind].fields.find(({ key }) => key === field);
+        const invalid = () => invalidField('conditions', 'A condition uses an unavailable field, operator or value.');
+        if (!definition || !inventoryConditionOperators(definition).some((operator) => operator === op)) throw invalid();
+        if (!model.fields.some(({ key }) => key === field)) throw denied();
+
+        switch (op) {
+          case 'contains': case 'excludes':
+            return (b) => {
+              const input = definition.type === 'multiline' ? b.text(field) : b.string(field);
+              const options = { mode: 'insensitive' } as const;
+              // 排除文本时，空值和不含关键词同样匹配。
+              return op === 'contains' ? input.includes(value, options) : b.or([input.empty(), input.notIncludes(value, options)]);
+            };
+          case 'in': case 'notIn': {
+            const pattern = definition.target === 'users' ? userIdPattern : inventoryIdPattern;
+            if (!value.every((id) => pattern.test(id))) throw invalid();
+            const ids = [...new Set(value)];
+            const match = (b: FilterBuilder) => b.or(ids.map((id) => b.string('id').eq(id)));
+            // 关系策略会先限定目标记录，因此不可读的关联和不存在的关联等价。
+            return (b) => op === 'in' ? b.relation(field).some(match) : b.relation(field).none(match);
+          }
+          case 'is': return (b) => value ? b.boolean(field).isTrue() : b.boolean(field).isFalse();
+          default: {
+            if (definition.type === 'date') {
+              if (typeof value !== 'string' || !validDate(value)) throw invalid();
+              return (b) => b.date(field)[dateComparisons[op]](value);
+            }
+            if (typeof value !== 'number' || (definition.type === 'integer' && !Number.isSafeInteger(value))) throw invalid();
+            return (b) => b.number(field)[op](value);
+          }
+        }
+      });
+      return (b) => b[op](predicates.map((predicate) => predicate(b)));
+    }
+    return group(root);
+  }
+
+  private relationSort(model: ReadModel, key: string): RelationSort | undefined {
+    const target = model.targets.get(key);
+    const read = model.policy.read;
+    const edge = read && read !== true && read.relations && read.relations[key];
+    if (!target || !edge || 'kind' in edge || !edge.fields || !edge.fields.includes(target.label)) return;
+    return { key, label: target.label, scoped: edge.scope !== true };
+  }
+
+  private async scopedRelationRows(store: ScopedRepository, model: ReadModel, filter: InventoryPredicate | undefined,
+    { key, label }: RelationSort, order: 'asc' | 'desc', limit: number, offset: number) {
+    // NocoBase 的关联排序 SQL 不应用目标行范围。分页获取已授权的 ID 和排序值，绝不让隐藏目标参与排序。
+    const select: SelectAst = {
+      kind: 'select', version: 1, root: { kind: 'selection', fields: ['id'], includes: [
+        { kind: 'include', relation: key, select: { kind: 'selection', fields: [label] } },
+      ] },
+    };
+    const batchSize = 250;
+    const ranked: { id: string; name: string | null }[] = [];
+    let cursor: { id: string } | undefined;
+    for (;;) {
+      const rows = await store.findMany({ filter, select, sort: (sort) => sort.field('id').asc(), cursor, limit: batchSize });
+      for (const row of rows) {
+        const target = row[key];
+        const name: unknown = target && typeof target === 'object' ? Reflect.get(target, label) : null;
+        ranked.push({ id: idOf(row), name: typeof name === 'string' ? name : null });
+      }
+      if (rows.length < batchSize) break;
+      cursor = { id: idOf(rows[rows.length - 1]) };
+    }
+    ranked.sort((a, b) => {
+      if (a.name === b.name) return a.id.localeCompare(b.id);
+      if (a.name === null) return 1;
+      if (b.name === null) return -1;
+      return (a.name < b.name ? -1 : 1) * (order === 'asc' ? 1 : -1);
+    });
+    const ids = ranked.slice(offset, offset + limit).map(({ id }) => id);
+    const items = new Map<string, RepositoryRecord>();
+    for (let start = 0; start < ids.length; start += batchSize) {
+      const scope = idsFilter(ids.slice(start, start + batchSize));
+      const batch = await store.findMany({ filter: filter ? (b) => b.and([filter(b), scope(b)]) : scope, select: model.select });
+      for (const row of batch) items.set(idOf(row), row);
+    }
+    return ids.flatMap((id) => {
+      const row = items.get(id);
+      return row ? [row] : [];
+    });
   }
 
   private async readRows(access: InventoryAccess, kind: InventoryKind, model: ReadModel, input: InventoryFilters, limit: number, offset?: number) {
     const connection = this.db.connection();
     const store = connection.repository(inventory[kind].collection).withPolicy(model.policy);
     const filter = this.filter(kind, model, input);
-    if (input.sort && input.sort !== 'updatedAt' && !inventory[kind].fields.some(({ key, target, type }) =>
-      key === input.sort && !target && type !== 'ips' && type !== 'multiline',
-    )) throw invalidField('sort', 'Sort by an inventory scalar field.');
-    if (input.sort && (input.sort === 'updatedAt' ? !allowedColumn(model.policy.read, 'updatedAt') : !model.fields.some(({ key }) => key === input.sort))) throw denied();
+    const sortDefinition = inventory[kind].fields.find(({ key }) => key === input.sort);
+    const systemSort = input.sort === 'updatedAt' || input.sort === 'createdAt';
+    if (input.sort && !systemSort && (!sortDefinition || !inventorySortableField(sortDefinition))) {
+      throw invalidField('sort', 'Sort by an inventory scalar or to-one related name.');
+    }
+    if (input.sort && (systemSort ? !allowedColumn(model.policy.read, input.sort) : !model.fields.some(({ key }) => key === input.sort))) throw denied();
+    const relation = sortDefinition?.target ? this.relationSort(model, sortDefinition.key) : undefined;
+    if (sortDefinition?.target && !relation) throw denied();
     const field = input.sort ?? (allowedColumn(model.policy.read, 'updatedAt') ? 'updatedAt' : 'id');
     const order = input.order ?? (field === 'updatedAt' ? 'desc' : 'asc');
-    const rows = store.findMany({
+    const rows = relation?.scoped ? this.scopedRelationRows(store, model, filter, relation, order, limit, offset ?? 0) : store.findMany({
       filter, select: model.select, limit, offset,
       sort: (sort) => {
-        const ordered = sort.field(field);
+        const ordered = sort.field(relation ? [relation.key, relation.label] : field);
         const primary = order === 'asc' ? ordered.asc() : ordered.desc();
         return field === 'id' ? [primary] : [primary, sort.field('id').asc()];
       },
@@ -331,31 +444,70 @@ export default class InventoryService {
   async expiryCounts(access: InventoryAccess, kind: InventoryKind, input: InventoryFilters) {
     const model = await this.readModel(access, kind);
     if (kind !== 'servers' && kind !== 'domains') throw invalidField('kind', 'Expiry counts are only available for servers and domains.');
-    if (!model.fields.some(({ key }) => key === 'expiresAt')) throw denied();
+    const readable = (field: string) => model.fields.some(({ key }) => key === field);
+    if (!readable('expiresAt') || (input.expiry === 'reminders' && !readable('remind'))) throw denied();
     const store = this.db.connection().repository(inventory[kind].collection).withPolicy(model.policy);
     const bounds = inventoryExpiryBounds();
     const base = this.filter(kind, model, { ...input, expiry: undefined });
-    const count = (state: InventoryExpiryState) => {
+    const count = (state: InventoryExpiryBucket) => {
       const bucket = expiryPredicate(state, bounds);
       return store.count({ filter: base ? (b) => b.and([base(b), bucket(b)]) : bucket });
     };
-    const [total, upcoming, dueToday, expired] = await Promise.all([
+    const [total, upcoming, dueToday, expired, missing, reminders] = await Promise.all([
       store.count({ filter: base }),
-      count('upcoming'), count('today'), count('expired'),
+      count('upcoming'), count('today'), count('expired'), count('missing'),
+      readable('remind') ? count('reminders') : undefined,
     ]);
-    return { total, upcoming, today: dueToday, expired };
+    return { total, upcoming, today: dueToday, expired, missing, ...(reminders === undefined ? {} : { reminders }) };
   }
 
-  async exportInventory(access: InventoryAccess, kind: InventoryKind, input: InventoryFilters, limit: number) {
+  private workbookFields(model: ReadModel) {
+    const fields = model.fields.map(({ key }) => key);
+    if (fields.includes('assignee')) fields.push('assigneeName');
+    return fields;
+  }
+
+  async exportFields(access: InventoryAccess, kind: InventoryKind) {
+    return this.workbookFields(await this.readModel(access, kind, 'export'));
+  }
+
+  async exportInventory(access: InventoryAccess, kind: InventoryKind, input: InventoryFilters, limit: number, columns?: readonly string[]) {
     const model = await this.readModel(access, kind, 'export');
+    const available = this.workbookFields(model);
+    if (columns?.some((column) => !available.includes(column))) throw denied();
+    const fields = columns === undefined ? available.filter((field) => field !== 'assigneeName') : [...columns];
     const { data: records } = await this.readRows(access, kind, model, input, limit);
-    return { fields: [...model.fields.map(({ key }) => key), 'id'], records };
+    if (fields.includes('assigneeName') && records.length < limit) await this.addWorkbookAssigneeNames(model, records);
+    return { fields: [...fields, 'id'], records };
+  }
+
+  private async addWorkbookAssigneeNames(model: ReadModel, records: InventoryRecord[]) {
+    const target = model.targets.get('assignee');
+    const read = model.policy.read;
+    const edge = read && read !== true && read.relations && read.relations.assignee;
+    if (!target || !edge || 'kind' in edge) return;
+    const ids = [...new Set(records.flatMap(({ assignee }) => typeof assignee === 'string' ? [assignee] : []))];
+    if (!ids.length) return;
+    const store = this.db.connection().repository(target.collection).withPolicy(target.policy)
+      .narrow({ read: { scope: edge.scope, fields: ['id', 'name'] } });
+    const names = new Map<string, string>();
+    // 给 SQLite 的查询参数数量保留空间，只解析导出行中可读取的负责人。
+    for (let offset = 0; offset < ids.length; offset += 200) {
+      const batch = ids.slice(offset, offset + 200);
+      const rows = await store.findMany({ filter: idsFilter(batch), select: (select) => select.fields('id', 'name'), limit: batch.length });
+      for (const row of rows) if (typeof row.name === 'string') names.set(idOf(row), row.name);
+    }
+    for (const record of records) {
+      if (typeof record.assignee === 'string') record.assigneeName = names.get(record.assignee);
+    }
   }
 
   async formFields(access: InventoryAccess, kind: InventoryKind) {
     const model = await this.readModel(access, kind);
     const view = model.fields.map(({ key }) => key);
-    if (allowedColumn(model.policy.read, 'updatedAt')) view.push('updatedAt');
+    const systemFields = ['createdAt', 'updatedAt'].filter((key) => allowedColumn(model.policy.read, key));
+    view.push(...systemFields);
+    const sort = [...model.fields.filter((field) => inventorySortableField(field) && (!field.target || this.relationSort(model, field.key))).map(({ key }) => key), ...systemFields];
     const [create, edit, batchEdit] = await Promise.all((['create', 'edit', 'batchEdit'] as const).map(async (action) => {
       try { return (await this.writable(access, kind, action)).allowed; }
       catch (error) {
@@ -363,7 +515,7 @@ export default class InventoryService {
         throw error;
       }
     }));
-    return { view, create: create ?? [], edit: edit ?? [], batchEdit: batchEdit ?? [] };
+    return { view, sort, create: create ?? [], edit: edit ?? [], batchEdit: batchEdit ?? [] };
   }
 
   private async find(access: InventoryAccess, kind: InventoryKind, id: string, connection: DatabaseConnection): Promise<InventoryRecord> {
@@ -491,6 +643,7 @@ export default class InventoryService {
     const node = model.policy[model.operation];
     if (!node) throw denied();
     const scalars: Record<string, ScalarInput> = { updatedAt: new Date().toISOString() };
+    if (created && allowedColumn(model.policy.create, 'createdAt')) scalars.createdAt = scalars.updatedAt;
     const createRelations: Record<string, CreateInput[string]> = {};
     const updateRelations: Record<string, UpdateInput[string]> = {};
     const editedRelations = fields.filter(({ target, key }) => target && normalized.has(key));
@@ -640,19 +793,36 @@ export default class InventoryService {
     if (!(await connection.repository(inventory.servers.collection).withPolicy({ ...noWrites, read: { scope, fields: ['id'] } }).exists({ filter: { id } }))) throw missing();
   }
 
-  async listMaintenance(access: InventoryAccess, id: string): Promise<MaintenanceRecord[]> {
+  async listMaintenance(access: InventoryAccess, id: string, { page, pageSize }: { page: number; pageSize: number }) {
     const connection = this.db.connection();
     await this.maintenanceScope(access, id, connection, false);
-    const rows = await connection.repository(maintenanceCollection).findMany({
-      filter: { serverId: id }, sort: (sort) => [sort.field('performedAt').desc(), sort.field('id').desc()],
-    });
-    return rows.map(maintenanceRecord);
+    const store = connection.repository(maintenanceCollection);
+    const filter = { serverId: id };
+    const [rows, total] = await Promise.all([
+      store.findMany({
+        filter, limit: pageSize, offset: (page - 1) * pageSize,
+        sort: (sort) => [sort.field('performedAt').desc(), sort.field('id').desc()],
+      }),
+      store.count({ filter }),
+    ]);
+    return { data: rows.map(maintenanceRecord), meta: { total } };
   }
 
   async createMaintenance(access: InventoryAccess, id: string, input: MaintenanceInput, connection: DatabaseConnection): Promise<MaintenanceRecord> {
     await this.maintenanceScope(access, id, connection, true);
     try {
-      const { record } = await connection.repository(maintenanceCollection).createOne({ values: { id: randomUUID(), serverId: id, ...input } });
+      const registrarId = access.identity.principal.id;
+      const user = await connection.repository(assigneeCollection).findOne({
+        filter: { id: registrarId }, select: (select) => select.fields('name', 'username', 'email'),
+      });
+      if (!user) throw denied();
+      const displayName = typeof user.name === 'string' ? user.name.trim() : '';
+      // 只记录当时的显示名称；账号、邮箱不作为姓名的后备值。
+      const isLoginName = [user.username, user.email].some((value) =>
+        typeof value === 'string' && value.toLowerCase() === displayName.toLowerCase());
+      const { record } = await connection.repository(maintenanceCollection).createOne({
+        values: { id: randomUUID(), serverId: id, ...input, registrarId, registrarName: displayName && !isLoginName ? displayName : null, registeredAt: new Date() },
+      });
       return maintenanceRecord(record);
     } catch (error) { throw inventoryDatabaseError(error); }
   }

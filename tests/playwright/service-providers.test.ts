@@ -288,12 +288,13 @@ test('a mobile maintainer can create, search, view and edit; a reader can only v
     expect(await savedProvider.json()).toMatchObject({ data: { logoUrl: null } });
 
     await mobile.goto(url('service-providers'));
-    await mobile.getByRole('button', { name: 'Advanced filters' }).click();
-    const filters = mobile.getByRole('dialog', { name: 'Advanced filters' });
+    await mobile.getByRole('button', { name: 'Filters', exact: true }).click();
+    const filters = mobile.getByRole('dialog', { name: 'Filters' });
+    await expect(filters.getByRole('tab', { name: 'Basic search' })).toHaveAttribute('aria-selected', 'true');
     await filters.getByRole('textbox', { name: 'Website', exact: true }).fill('missing.example');
     await filters.getByRole('button', { name: 'Apply filters' }).click();
     await expect(mobile.getByText('No results', { exact: true })).toBeVisible();
-    await mobile.getByRole('button', { name: 'Advanced filters' }).click();
+    await mobile.getByRole('button', { name: /^Filters/u }).click();
     await expect(filters.getByRole('textbox', { name: 'Website', exact: true })).toHaveValue('missing.example');
     await filters.getByRole('textbox', { name: 'Website', exact: true }).fill('harbor.example');
     await filters.getByRole('button', { name: 'Apply filters' }).click();
@@ -301,9 +302,14 @@ test('a mobile maintainer can create, search, view and edit; a reader can only v
     await more.click();
     const exported = mobile.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/workbook/export'));
     await mobile.getByRole('menuitem', { name: 'Export', exact: true }).click();
+    const exportColumns = mobile.getByRole('dialog', { name: 'Export columns' });
+    await expect(exportColumns.getByRole('checkbox', { name: 'Record ID' })).toBeDisabled();
+    await exportColumns.getByRole('checkbox', { name: 'Website', exact: true }).click();
+    await exportColumns.getByRole('button', { name: 'Export', exact: true }).click();
     const workbook = await exported;
     expect(workbook.status()).toBe(200);
     expect(new URL(workbook.url()).searchParams.get('website')).toBe('harbor.example');
+    expect(new URL(workbook.url()).searchParams.get('columns')?.split(',')).not.toContain('website');
 
     await mobile.goto(url('servers/new'));
     const serverForm = mobile.getByRole('dialog', { name: 'New server' });
@@ -374,7 +380,6 @@ test('a mobile maintainer can create, search, view and edit; a reader can only v
     await domainForm.getByRole('button', { name: 'Save', exact: true }).click();
     await mobile.getByRole('link', { name: domainName, exact: true }).click();
     await expect(mobile.getByRole('dialog').getByRole('link', { name, exact: true })).toHaveCount(2);
-
     const viewer = await readOnly.newPage();
     await signIn(viewer, reader.username, reader.password);
     await viewer.goto(detailUrl);

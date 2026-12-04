@@ -16,6 +16,7 @@ import enUS from '../../client/locales/en-US.js';
 import { inventoryRoutes } from '../../client/pages/inventory/catalog.js';
 import InventoryPage from '../../client/pages/inventory/index.js';
 import { inventory, type InventoryKind } from '../../shared/inventory.js';
+import { inventorySortableField } from '../../shared/inventory-query.js';
 import packageMetadata from '../../package.json' with { type: 'json' };
 
 const id = 'fcb9ab60-f62d-49a4-9b4d-c825f0c81497';
@@ -62,7 +63,10 @@ async function renderLedger(
         }
         if (request.path === `inventory/${kind}/formFields`) {
           return {
-            data: { view: fields, create: [], edit: [], batchEdit: [] },
+            data: {
+              view: fields, create: [], edit: [], batchEdit: [],
+              sort: fields.filter((key) => key === 'createdAt' || key === 'updatedAt' || inventory[kind].fields.some((field) => field.key === key && inventorySortableField(field))),
+            },
           };
         }
         return fetch(request);
@@ -144,7 +148,7 @@ it('keeps the provider logo by the name and restores the default columns after c
 });
 
 it.each([
-  ['servers', ['Name', 'Public IP addresses', 'Private IP addresses', 'CPU cores', 'Memory (GB)', 'Disk (GB)', 'Bandwidth (Mbps)', 'Operating system', 'Service provider', 'Expiry date', 'Assignee']],
+  ['servers', ['Name', 'Host Agent', 'Public IP addresses', 'Private IP addresses', 'CPU cores', 'Memory (GB)', 'Disk (GB)', 'Bandwidth (Mbps)', 'Operating system', 'Service provider', 'Expiry date', 'Assignee']],
   ['domains', ['Domain name', 'Registrant', 'Registration date', 'Expiry date', 'Registrar', 'Assignee']],
   ['deployments', ['Subdomain prefix', 'Domain name', 'Server', 'Service description', 'Updated']],
   ['dockers', ['Name', 'Image', 'Server', 'Port mappings', 'Bound deployments']],
@@ -271,10 +275,10 @@ it('preserves other filters for quick counts and returns to the server default a
   const user = userEvent.setup();
   const listQueries: URLSearchParams[] = [];
   const countQueries: URLSearchParams[] = [];
-  await renderLedger('servers', ['name', 'region', 'expiresAt', 'updatedAt'], ({ path, query }) => {
+  await renderLedger('servers', ['name', 'region', 'expiresAt', 'remind', 'createdAt', 'updatedAt'], ({ path, query }) => {
     if (path === 'inventory/servers/expiryCounts') {
       countQueries.push(new URLSearchParams(query as Record<string, string>));
-      return { data: { total: 1, expired: 1, today: 0, upcoming: 0 } };
+      return { data: { total: 1, expired: 1, today: 0, upcoming: 0, missing: 0, reminders: 1 } };
     }
     if (path === 'inventory/servers') {
       listQueries.push(new URLSearchParams(query as Record<string, string>));
@@ -297,19 +301,80 @@ it('preserves other filters for quick counts and returns to the server default a
   expect(listQueries.at(-1)?.get('q')).toBe('harbor');
   expect(countQueries.map((query) => query.toString())).toEqual(['q=harbor&region=East']);
   expect(within(quickFilters).getByRole('button', { name: 'Expired 1' })).toHaveAttribute('aria-pressed', 'true');
+  await user.click(within(quickFilters).getByRole('button', { name: 'Reminders on 1' }));
+  await waitFor(() => expect(listQueries.at(-1)?.get('expiry')).toBe('reminders'));
+  await user.click(within(quickFilters).getByRole('button', { name: 'No expiry date 0' }));
+  await waitFor(() => expect(listQueries.at(-1)?.get('expiry')).toBe('missing'));
+  expect(countQueries.map((query) => query.toString())).toEqual(['q=harbor&region=East']);
 
   await user.click(view);
   await user.click(await screen.findByRole('checkbox', { name: 'Updated' }));
   await user.keyboard('{Escape}');
-  const updated = screen.getByRole('columnheader', { name: 'Updated' });
-  expect(updated).toHaveAttribute('aria-sort', 'none');
+  expect(screen.getByRole('columnheader', { name: 'Updated' })).toHaveAttribute('aria-sort', 'none');
   for (const [sort, order] of [['ascending', 'asc'], ['descending', 'desc'], ['none', null]] as const) {
-    await user.click(within(updated).getByRole('button', { name: 'Updated' }));
+    const currentHeader = screen.getByRole('columnheader', { name: 'Updated' });
+    await user.click(within(currentHeader).getByRole('button', { name: 'Updated' }));
     await waitFor(() => expect(listQueries.at(-1)?.get('order')).toBe(order));
     expect(listQueries.at(-1)?.get('sort')).toBe(order ? 'updatedAt' : null);
-    expect(listQueries.at(-1)?.get('expiry')).toBe('expired');
-    expect(updated).toHaveAttribute('aria-sort', sort);
+    expect(listQueries.at(-1)?.get('expiry')).toBe('missing');
+    expect(screen.getByRole('columnheader', { name: 'Updated' })).toHaveAttribute('aria-sort', sort);
+    // Each click is against the current, settled table rather than a header during its query transition.
+    await screen.findByRole('link', { name: 'Harbor host' });
   }
+});
+
+it('edits a nested condition group and keeps it in list and counts until reset', async () => {
+  const user = userEvent.setup();
+  const lists: URLSearchParams[] = [];
+  const counts: URLSearchParams[] = [];
+  await renderLedger('servers', ['name', 'expiresAt'], ({ path, query }) => {
+    if (path === 'inventory/servers') {
+      lists.push(new URLSearchParams(query as Record<string, string>));
+      return { data: [{ id, name: 'Harbor host' }], meta: { total: 1 } };
+    }
+    if (path === 'inventory/servers/expiryCounts') {
+      counts.push(new URLSearchParams(query as Record<string, string>));
+      return { data: { total: 1, expired: 0, today: 0, upcoming: 0, missing: 1 } };
+    }
+    return new Response(null, { status: 404 });
+  });
+  await user.click(await screen.findByRole('button', { name: 'Filters' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Filters' }));
+  const basic = dialog.getByRole('tab', { name: 'Basic search' });
+  const advanced = dialog.getByRole('tab', { name: 'Advanced filters' });
+  expect(basic).toHaveAttribute('aria-selected', 'true');
+  expect(dialog.queryByRole('button', { name: 'Add group' })).not.toBeInTheDocument();
+  await user.type(dialog.getByRole('textbox', { name: 'Name' }), 'host');
+  await user.click(advanced);
+  await user.click(dialog.getByRole('button', { name: 'Add group' }));
+  const nested = within(dialog.getAllByRole('group', { name: 'Condition group' })[1]);
+  await user.click(nested.getByRole('combobox', { name: 'Match mode' }));
+  await user.click(await screen.findByRole('option', { name: 'Match any (OR)' }));
+  await user.click(nested.getByRole('button', { name: 'Add condition' }));
+  await user.click(basic);
+  expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue('host');
+  await user.click(dialog.getByRole('button', { name: 'Apply filters' }));
+  expect(dialog.getByRole('alert')).toHaveTextContent('Complete or remove incomplete groups and conditions.');
+  expect(advanced).toHaveAttribute('aria-selected', 'true');
+  await user.type(dialog.getByRole('textbox', { name: 'Value' }), 'Harbor');
+  await user.click(basic);
+  await user.click(dialog.getByRole('button', { name: 'Apply filters' }));
+  const encoded = JSON.stringify({ op: 'and', conditions: [{ op: 'or', conditions: [{ field: 'name', op: 'contains', value: 'Harbor' }] }] });
+  await waitFor(() => expect(lists.at(-1)?.get('conditions')).toBe(encoded));
+  await waitFor(() => expect(counts.at(-1)?.get('conditions')).toBe(encoded));
+  expect(lists.at(-1)?.get('title')).toBe('host');
+  expect(screen.queryByRole('button', { name: /Reminders on/u })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /^Filters/u }));
+  const reopened = within(await screen.findByRole('dialog', { name: 'Filters' }));
+  expect(reopened.getByRole('tab', { name: 'Basic search' })).toHaveAttribute('aria-selected', 'true');
+  expect(reopened.getByRole('textbox', { name: 'Name' })).toHaveValue('host');
+  await user.click(reopened.getByRole('tab', { name: 'Advanced filters' }));
+  expect(reopened.getByRole('textbox', { name: 'Value' })).toHaveValue('Harbor');
+  await user.click(reopened.getByRole('button', { name: 'Reset' }));
+  await user.click(reopened.getByRole('button', { name: 'Apply filters' }));
+  await waitFor(() => expect(lists.at(-1)?.has('conditions')).toBe(false));
+  await waitFor(() => expect(counts.at(-1)?.has('conditions')).toBe(false));
+  expect(lists.at(-1)?.has('title')).toBe(false);
 });
 
 it('keeps phone cards compact and their expiry badge numeric', async () => {

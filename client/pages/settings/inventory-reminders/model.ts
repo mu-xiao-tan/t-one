@@ -1,5 +1,7 @@
 import type { z } from 'zod';
 import type { dispatchStatusSchema } from '../../../../server/providers/inventory-reminders-delivery.js';
+import type { NotificationDeliveryStatus, NotificationProviderErrorCategory } from '@nocobase/app-plugin-notification/server';
+import type { ReminderScanResult } from '../../../../server/providers/inventory-reminders-service.js';
 import type {
   ReminderKind,
   ReminderPolicyInput,
@@ -121,16 +123,35 @@ export function validTimezone(timezone: string): boolean {
 export type StaffMember = { id: string; label: string };
 export type Paged<T> = { data: T[]; meta: { hasMore: boolean } };
 export type WithData<T> = { data: T };
+export type DispatchStatus = z.infer<typeof dispatchStatusSchema>;
+export const historyStatuses = ['pending', 'claimed', 'queued', 'accepted', 'failed', 'unknown', 'skipped'] as const satisfies readonly DispatchStatus[];
+export type HistoryFilters = { kind?: ReminderKind; resource?: { id: string; label: string }; status?: DispatchStatus };
+export type ScanResult = { status: ReminderScanResult['status']; events: number | null; summaries: number | null };
 export type HistoryItem = {
   id: string;
   localDate: string;
   localTime: string;
   createdAt: string;
-  inboxStatus: z.infer<typeof dispatchStatusSchema>;
-  emailStatus: z.infer<typeof dispatchStatusSchema>;
+  inboxStatus: DispatchStatus | null;
+  emailStatus: DispatchStatus | null;
 };
 export type Digest = {
   date: string;
   hasMore: boolean;
   items: { kind: ReminderKind; id: string; label: string; expiresAt: string; offsetDays: number }[];
+};
+export type Delivery = {
+  id: string;
+  channelName: string;
+  provider: string;
+  status: NotificationDeliveryStatus;
+  attemptCount: number;
+  updatedAt: string;
+  nextRunAt: string | null;
+  errorCategory: NotificationProviderErrorCategory | null;
+};
+export type HistoryDetail = Omit<Digest, 'items'> & {
+  id: string;
+  items: (Digest['items'][number] & { channels: ReminderRule['channels'] })[];
+  channels: { channel: ReminderRule['channels'][number]; status: DispatchStatus; deliveries: (Delivery & { retryable: boolean })[] }[];
 };

@@ -1,7 +1,7 @@
 import { ApiClientError, FormFeedback, useToaster } from '@nocobase/app-client';
 import { useTranslation } from '@nocobase/i18n/client';
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useSearchParams } from 'react-router';
+import { useOutletContext, useSearchParams } from 'react-router';
 import { RouteDialog } from '#components/route-dialog';
 import { Alert, AlertDescription } from '#components/ui/alert';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '#components/ui/tabs';
@@ -13,10 +13,33 @@ import { AccessFeedback, OperationDialog, OverlayCancel, ReadFeedback, useInvent
 import { groupInventoryFields, type InventoryFieldGroup, type InventoryFieldGroupId } from './field-groups.js';
 import { InventoryInput } from './form-fields.js';
 import { fieldDraft, fieldError, fieldValue, inventoryPath, readFilters, recordName, useInventoryAccess, useInventoryRoute, type Draft, type InventoryDetail, type InventoryRecord } from './model.js';
-import { useInventoryFields } from './permissions.js';
+import { InventoryFieldsProvider, useInventoryFields } from './permissions.js';
 
 export default function InventoryEditor() {
   const { kind, id } = useInventoryRoute();
+  return <InventoryEditorBody kind={kind} id={id} />;
+}
+
+export function NewServerDeployment() {
+  return <NewServerResource kind='deployments' />;
+}
+
+export function NewServerDocker() {
+  return <NewServerResource kind='dockers' />;
+}
+
+function NewServerResource({ kind }: { readonly kind: 'deployments' | 'dockers' }) {
+  const serverId = useOutletContext<string | undefined>();
+  if (!serverId) return <UnavailableServerResource kind={kind} />;
+  return <InventoryFieldsProvider kind={kind}><InventoryEditorBody key={serverId} kind={kind} fixedServer={serverId} /></InventoryFieldsProvider>;
+}
+
+function UnavailableServerResource({ kind }: { readonly kind: InventoryKind }) {
+  const { t } = useTranslation();
+  return <RouteDialog title={t(overlayTitle(kind, 'new'))} footer={<OverlayCancel />} />;
+}
+
+function InventoryEditorBody({ kind, id, fixedServer }: { readonly kind: InventoryKind; readonly id?: string; readonly fixedServer?: string }) {
   const [params] = useSearchParams();
   const { t } = useTranslation();
   const mode = id ? 'edit' : 'create';
@@ -27,12 +50,12 @@ export default function InventoryEditor() {
   const allowed = useInventoryFields();
   const record = request.data?.data;
   const title = t(overlayTitle(kind, id ? 'edit' : 'new'));
-  const defaultServer = supportsServerFilter(kind) ? readFilters(kind, params).serverId : undefined;
+  const defaultServer = fixedServer ?? (supportsServerFilter(kind) ? readFilters(kind, params).serverId : undefined);
 
   if (permission.can && view.can && allowed.fields && (!id || (record?.allowedActions?.edit && !request.error))) {
     const fields = inventory[kind].fields.filter(({ key }) => allowed.fields?.[mode].includes(key));
     if (fields.length && (id || inventory[kind].fields.every((field) => !field.required || fields.includes(field)))) {
-      return <EditorForm key={`${kind}:${id ?? 'new'}`} kind={kind} fields={fields} record={record} path={path} title={title} defaultServer={defaultServer} />;
+      return <EditorForm key={`${kind}:${id ?? 'new'}`} kind={kind} fields={fields} record={record} path={path} title={title} defaultServer={defaultServer} lockServer={Boolean(fixedServer)} />;
     }
     return <RouteDialog title={title} footer={<OverlayCancel />}><Alert variant='destructive'><AlertDescription>{t('inventory.errors.noWritableFields')}</AlertDescription></Alert></RouteDialog>;
   }
@@ -113,8 +136,8 @@ function useEditorFeedback(kind: InventoryKind, groups: readonly InventoryFieldG
   return { active, setSelected, feedback, anchorsRef, rejected };
 }
 
-function EditorForm({ kind, fields, record, path, title, defaultServer }: {
-  readonly kind: InventoryKind; readonly fields: readonly InventoryField[]; readonly record?: InventoryRecord; readonly path: string; readonly title: string; readonly defaultServer?: string;
+function EditorForm({ kind, fields, record, path, title, defaultServer, lockServer }: {
+  readonly kind: InventoryKind; readonly fields: readonly InventoryField[]; readonly record?: InventoryRecord; readonly path: string; readonly title: string; readonly defaultServer?: string; readonly lockServer: boolean;
 }) {
   const { t } = useTranslation();
   const toaster = useToaster();
@@ -173,7 +196,7 @@ function EditorForm({ kind, fields, record, path, title, defaultServer }: {
           field={field}
           value={draft[field.key]}
           error={errors[field.key]?.message ?? rejected.find(({ id }) => id === field.key)?.message}
-          disabled={disabled}
+          disabled={disabled || (lockServer && field.key === 'server')}
           onLogoCropChange={setAdjustingLogo}
           onChange={(value) => {
             feedback.clear(field.key);

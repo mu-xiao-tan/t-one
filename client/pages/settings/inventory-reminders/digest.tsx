@@ -10,7 +10,7 @@ import { Button } from '#components/ui/button';
 import { Card, CardContent } from '#components/ui/card';
 import { useListData } from '#hooks/use-list-data';
 import { SettingsError, SettingsLoading } from '../shared.js';
-import { ReminderPagination } from './history.js';
+import { ReminderPagination } from './pagination.js';
 import { remindersApi, type Digest, type WithData } from './model.js';
 import { inventoryRoutes } from '../../inventory/catalog.js';
 

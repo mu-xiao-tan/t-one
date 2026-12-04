@@ -141,18 +141,10 @@ test('round-trips the ledgers and expiry reminder configuration without carrying
     deployments: [deployment],
   });
   const maintenance = `/inventory/servers/${server}/maintenance`;
-  expect(
-    (
-      await source.fetch(
-        maintenance,
-        post({
-          performedAt: '2028-02-29',
-          summary: 'Replaced a fan',
-          notes: null,
-        }),
-      )
-    ).status,
-  ).toBe(201);
+  const maintenanceInput = { performedAt: '2028-02-29', summary: 'Fan replacement blocked', notes: null, result: 'failure' };
+  const maintenanceResponse = await source.fetch(maintenance, post(maintenanceInput));
+  expect(maintenanceResponse.status).toBe(201);
+  const { data: maintenanceRecord } = await maintenanceResponse.json();
   expect(
     (
       await source.fetch(`/inventory/providers/${provider}`, {
@@ -171,7 +163,7 @@ test('round-trips the ledgers and expiry reminder configuration without carrying
   const { data: snapshot } = JSON.parse(payload);
   expect(snapshot).toMatchObject({
     format: 'infra-book-basic-data',
-    version: 2,
+    version: 3,
   });
   expect(Object.keys(snapshot.tables)).toEqual([
     'providers',
@@ -186,6 +178,13 @@ test('round-trips the ledgers and expiry reminder configuration without carrying
   expect(Object.keys(snapshot.tables.servers[0])).not.toContain('assigneeId');
   expect(snapshot.tables.servers[0].remind).toBe(true);
   expect(snapshot.tables.domains[0].remind).toBe(false);
+  expect(snapshot.tables.maintenance).toEqual([{
+    ...maintenanceInput, id: maintenanceRecord.id, serverId: server,
+    registrarName: source.user.name, registeredAt: maintenanceRecord.registeredAt,
+  }]);
+  for (const kind of ['providers', 'servers', 'domains', 'deployments', 'dockers'] as const) {
+    expect(snapshot.tables[kind][0].createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/u);
+  }
   expect(snapshot.reminderPolicy).toEqual(policy);
 
   const target = await createTestApp(options);
@@ -240,8 +239,8 @@ test('round-trips the ledgers and expiry reminder configuration without carrying
     expect(
       await (await root.fetch(`/inventory/dockers/${docker}`)).json(),
     ).toMatchObject({ data: { server, deployments: [deployment] } });
-    expect(await (await root.fetch(maintenance)).json()).toMatchObject({
-      data: [{ performedAt: '2028-02-29', summary: 'Replaced a fan' }],
+    expect(await (await root.fetch(maintenance)).json()).toEqual({
+      data: [maintenanceRecord], meta: { total: 1 },
     });
 
     const restored = await (await root.fetch(exportPath)).json();
@@ -304,6 +303,32 @@ test('round-trips the ledgers and expiry reminder configuration without carrying
   } finally {
     await target.close();
   }
+});
+
+test('imports a V2 backup without guessing the creation time or the maintenance outcome and registrar', async ({ testApp }) => {
+  const root = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const serverId = randomUUID();
+  const oldWork = { id: randomUUID(), serverId, performedAt: '2026-11-14', summary: 'Original maintenance', notes: 'Recorded before upgrade' };
+  const imported = await root.fetch(importPath, post({ data: {
+    format: 'infra-book-basic-data', version: 2, exportedAt: '2026-11-30T00:00:00.000Z', reminderPolicy: null,
+    tables: {
+      providers: [], domains: [], deployments: [], dockers: [], domainServers: [], dockerDeployments: [], maintenance: [oldWork],
+      servers: [{
+        id: serverId, updatedAt: '2026-11-20T00:00:00.000Z', name: 'Imported V2 server', providerId: null,
+        account: null, instanceId: null, region: null, publicIps: null, privateIps: null, cpu: null,
+        memory: null, disk: null, bandwidth: null, os: null, managementUrl: null, openedAt: null,
+        expiresAt: null, price: null, enabled: true, remind: false, notes: null,
+      }],
+    },
+  } }));
+  expect(imported.status).toBe(200);
+  expect(await imported.json()).toEqual({ data: { count: 2, reminderPolicyImported: false } });
+  const server = `/inventory/servers/${serverId}`;
+  expect(await (await root.fetch(server)).json()).toMatchObject({ data: { createdAt: null, updatedAt: '2026-11-20T00:00:00.000Z' } });
+  expect(await (await root.fetch(`${server}/maintenance`)).json()).toEqual({
+    data: [{ id: oldWork.id, performedAt: oldWork.performedAt, summary: oldWork.summary, notes: oldWork.notes, result: null, registrar: null, registeredAt: null }],
+    meta: { total: 1 },
+  });
 });
 
 test('imports a legacy V1 backup without modifying existing reminder rules', async ({
@@ -408,6 +433,7 @@ test('does not import reminder-enabled resources into a target already sending r
     enabled: true,
     remind: true,
     notes: null,
+    createdAt: portable.exportedAt,
     updatedAt: portable.exportedAt,
   });
   const refused = await root.fetch(importPath, post({ data: portable }));

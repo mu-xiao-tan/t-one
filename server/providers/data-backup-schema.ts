@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { inventory } from '../../shared/inventory.js';
+import { maintenanceResults } from '../../shared/server-maintenance.js';
 import { reminderPolicyFields } from './inventory-reminders-policy.js';
 import { inventoryIdPattern, validDate } from './inventory-validation.js';
 
 const id = z.string().regex(inventoryIdPattern);
 const stamp = z.iso.datetime();
-const identity = { id, updatedAt: stamp };
+const identity = { id, createdAt: stamp.nullable(), updatedAt: stamp };
 const text = z.string().nullable();
 const number = z.number().nullable();
 const date = z
@@ -116,6 +117,9 @@ export const basicDataTables = {
       performedAt: date,
       summary: z.string().trim().min(1).max(1000),
       notes: z.string().trim().max(4000).nullable(),
+      result: z.enum(maintenanceResults).nullable(),
+      registrarName: z.string().max(255).nullable(),
+      registeredAt: stamp.nullable(),
     }),
   },
 } as const;
@@ -123,7 +127,7 @@ export const basicDataTables = {
 export const basicDataHeader = {
   // 文件协议标识独立于部署名，保证已导出的基础数据仍可迁入新实例。
   format: 'infra-book-basic-data',
-  version: 2,
+  version: 3,
 } as const;
 
 const tables = {
@@ -145,15 +149,30 @@ export const basicDataExportPackage = z.strictObject({
   tables: z.strictObject(tables),
 });
 
-// 已发布的 V1 文件没有提醒规则，也没有每条记录的提醒开关。
+// V1/V2 没有不可变的创建时间或维护登记元数据，不用更新时间猜测。
+const legacyTables = {
+  ...tables,
+  providers: z.array(basicDataTables.providers.row.omit({ createdAt: true })),
+  servers: z.array(basicDataTables.servers.row.omit({ createdAt: true })),
+  domains: z.array(basicDataTables.domains.row.omit({ createdAt: true })),
+  deployments: z.array(basicDataTables.deployments.row.omit({ createdAt: true })),
+  dockers: z.array(basicDataTables.dockers.row.omit({ createdAt: true })),
+  maintenance: z.array(basicDataTables.maintenance.row.omit({ result: true, registrarName: true, registeredAt: true })),
+};
+
+// V1 也没有提醒规则或每条记录的提醒开关。
 export const basicDataPackage = z.discriminatedUnion('version', [
   basicDataExportPackage,
+  basicDataExportPackage.extend({
+    version: z.literal(2),
+    tables: z.strictObject(legacyTables),
+  }),
   basicDataExportPackage.omit({ reminderPolicy: true }).extend({
     version: z.literal(1),
     tables: z.strictObject({
-      ...tables,
-      servers: z.array(basicDataTables.servers.row.omit({ remind: true })),
-      domains: z.array(basicDataTables.domains.row.omit({ remind: true })),
+      ...legacyTables,
+      servers: z.array(legacyTables.servers.element.omit({ remind: true })),
+      domains: z.array(legacyTables.domains.element.omit({ remind: true })),
     }),
   }),
 ]);

@@ -90,8 +90,7 @@ function InventoryListPage({ kind }: { readonly kind: InventoryKind }) {
   const cardFields = visibleSummary(kind, summaryFields[kind]).filter(({ key }) => permissions?.view.includes(key));
   const today = supportsExpiry(kind) ? inventoryExpiryBounds().today : undefined;
   const showExpiry = today !== undefined && permissions?.view.includes('expiresAt');
-  const sortColumns = [titleField, ...desktopFields.filter(({ type }) => ['integer', 'number', 'date'].includes(type)).map(({ key }) => key), 'updatedAt']
-    .filter((key) => permissions?.view.includes(key));
+  const sortColumns = permissions?.sort ?? [];
   const tableOptions = { defaultPageSize: inventoryPageSize, sortColumns };
   const filters = readFilters(kind, params);
   const { paginationState, sortingState } = readTableUrlState(params, tableOptions);
@@ -111,7 +110,7 @@ function InventoryListPage({ kind }: { readonly kind: InventoryKind }) {
   const agents = useAgentSummaries(kind === 'servers' && !request.error ? rows.map(({ id }) => id) : noIds, active);
   const agentSummaries = agents.error ? undefined : agents.data?.data;
   const agentUnavailable = Boolean(agents.error);
-  const filtered = Boolean(filters.q || filterFields(kind).some(({ key }) => Object.hasOwn(filters, key)));
+  const filtered = Boolean(filters.q || filters.conditions || filterFields(kind).some(({ key }) => Object.hasOwn(filters, key)));
   const table = useTableUrlState({ ...tableOptions, active, revision: request.revision, rowCount: request.loading || request.error ? undefined : request.data?.meta.total });
   const state = resolveListState({ data: request.data, error: table.error ?? request.error }, rows.length, filtered);
   const [selection, setSelection] = useState<{ readonly path: string; readonly ids: readonly string[] }>({ path, ids: noIds });
@@ -129,6 +128,7 @@ function InventoryListPage({ kind }: { readonly kind: InventoryKind }) {
     return canSelect(record) ? <RowCheckbox kind={kind} row={record} checked={chosen.has(record.id)} onChange={(checked) => setSelection({ path, ids: checked ? [...chosen, record.id] : [...chosen].filter((id) => id !== record.id) })} /> : null;
   }
   const columnLabel = (key: string) => {
+    if (key === 'createdAt') return t('inventory.createdAt');
     if (key === 'updatedAt') return t('inventory.updatedAt');
     if (key === 'serversCount') return t('inventory.providerLinks.serversColumn');
     if (key === 'domainsCount') return t('inventory.providerLinks.domainsColumn');
@@ -176,6 +176,7 @@ function InventoryListPage({ kind }: { readonly kind: InventoryKind }) {
     configurable.set(id, { id, enableSorting: false, header: () => columnLabel(id), cell: ({ row }) => <ProviderCountLink record={row.original} kind={related} /> });
   }
   if (permissions?.view.includes('updatedAt')) configurable.set('updatedAt', { accessorKey: 'updatedAt', header: ({ column }) => <DataTableColumnHeader column={column} title={columnLabel('updatedAt')} />, cell: ({ row }) => <InventoryValue value={row.original.updatedAt} /> });
+  if (permissions?.view.includes('createdAt')) configurable.set('createdAt', { accessorKey: 'createdAt', header: ({ column }) => <DataTableColumnHeader column={column} title={columnLabel('createdAt')} />, cell: ({ row }) => <InventoryValue value={row.original.createdAt} /> });
   const defaults = defaultColumns[kind];
   for (const id of defaults ?? []) {
     const column = configurable.get(id);
@@ -202,7 +203,8 @@ function InventoryListPage({ kind }: { readonly kind: InventoryKind }) {
       columnPreferencesKey={columnPreferencesKey}
       defaultHiddenColumns={defaults && [...configurable.keys()]}
       pinActions
-      toolbarEnd={showExpiry ? <InventoryExpiryQuickFilters path={listPath} filters={filters} active={active} onChange={(expiry) => update({ expiry })} /> : null}
+      toolbarEnd={showExpiry ? <InventoryExpiryQuickFilters path={listPath} filters={filters} active={active}
+        canReadReminders={Boolean(readable?.includes('remind'))} onChange={(expiry) => update({ expiry })} /> : null}
       filtered={filtered} onClearFilters={() => update({ q: undefined, ...resetFilters(kind) })}
       onRetry={request.reload} emptyMessage={t(`inventory.${kind}.empty`)}
       renderCard={({ original }, card) => <InventoryCard kind={kind} record={original} search={search} fields={cardFields} actions={card.actions} select={selectRow(original)} today={today} showName={canReadName} showLogo={showLogo} agent={agentSummaries?.[original.id]} agentUnavailable={agentUnavailable} />}

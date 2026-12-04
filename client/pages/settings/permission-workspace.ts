@@ -66,7 +66,7 @@ export const permissionWorkspaceSelection: PermissionWorkspaceSelection = {
       related: [
         ...relatedKinds(kind).map(inventoryResource),
         ...(kind === 'servers' || kind === 'domains' ? ['infraBook.assignees'] : []),
-        ...(kind === 'servers' ? [hostAgentResourceId] : []),
+        ...(kind === 'servers' ? [hostAgentResourceId, inventoryResource('deployments'), inventoryResource('dockers')] : []),
       ],
     }])),
     hostAgentSettings: { primary: [inventoryResource('servers')], related: [hostAgentResourceId] },

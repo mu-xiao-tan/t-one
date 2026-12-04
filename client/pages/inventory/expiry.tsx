@@ -2,18 +2,20 @@ import { useLocale, useTranslation } from '@nocobase/i18n/client';
 import { InventoryValue } from './values.js';
 import { Button } from '#components/ui/button';
 import { useListData } from '#hooks/use-list-data';
-import { inventoryExpiry, inventoryExpiryStates, inventoryExpiryWindowDays, type InventoryExpiryState } from '../../../shared/inventory-expiry.js';
+import { inventoryExpiry, inventoryExpiryWindowDays } from '../../../shared/inventory-expiry.js';
+import { inventoryExpiryBuckets, type InventoryExpiryBucket } from '../../../shared/inventory-query.js';
 import type { InventoryField } from '../../../shared/inventory.js';
 import type { InventoryFilters } from './model.js';
 
-const buckets = ['total', ...inventoryExpiryStates] as const;
-type Counts = Readonly<Record<(typeof buckets)[number], number>>;
+const buckets = ['total', ...inventoryExpiryBuckets] as const;
+type Counts = Readonly<Record<Exclude<(typeof buckets)[number], 'reminders'>, number> & { reminders?: number }>;
 
-export function InventoryExpiryQuickFilters({ path, filters, active, onChange }: {
+export function InventoryExpiryQuickFilters({ path, filters, active, canReadReminders, onChange }: {
   readonly path: string;
   readonly filters: InventoryFilters;
   readonly active: boolean;
-  readonly onChange: (state: InventoryExpiryState | undefined) => void;
+  readonly canReadReminders: boolean;
+  readonly onChange: (state: InventoryExpiryBucket | undefined) => void;
 }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
@@ -25,7 +27,7 @@ export function InventoryExpiryQuickFilters({ path, filters, active, onChange }:
   return (
     <section aria-label={t('inventory.expiry.summary')} className='flex min-w-0 max-w-full flex-wrap items-center gap-1'>
       <ul className='flex max-w-full flex-wrap gap-1 rounded-lg border bg-muted/40 p-0.5'>
-        {buckets.map((bucket) => {
+        {buckets.filter((bucket) => bucket !== 'reminders' || canReadReminders).map((bucket) => {
           const state = bucket === 'total' ? undefined : bucket;
           const count = counts?.[bucket];
           const pressed = filters.expiry === state;

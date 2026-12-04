@@ -3,7 +3,7 @@ import { useListData } from '#hooks/use-list-data';
 import type { InventoryKind } from '../../../shared/inventory.js';
 import { inventoryPath } from './model.js';
 
-type InventoryFormFieldAction = 'view' | 'create' | 'edit' | 'batchEdit';
+type InventoryFormFieldAction = 'view' | 'create' | 'edit' | 'batchEdit' | 'sort';
 interface InventoryFieldsResult {
   readonly fields?: Readonly<Record<InventoryFormFieldAction, readonly string[]>>;
   readonly error?: unknown;

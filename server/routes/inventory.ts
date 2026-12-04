@@ -10,6 +10,7 @@ import { Hono, type Context } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { inventoryKinds, type InventoryKind } from '../../shared/inventory.js';
+import { maintenanceResults } from '../../shared/server-maintenance.js';
 import InventoryService, { type InventoryRecord } from '../providers/inventory.js';
 import type { InventoryAction } from '../providers/inventory-permissions.js';
 import { inventoryIdPattern, maxBatchIds, maxRelationIds, userIdPattern, validDate } from '../providers/inventory-validation.js';
@@ -27,7 +28,13 @@ const values = z.record(z.string().max(60), z.unknown());
 const singleInput = z.strictObject({ values });
 const batchInput = z.strictObject({ ids: z.array(id).min(1).max(maxBatchIds), values });
 const renewInput = z.strictObject({ expectedExpiresAt: date, years: z.number().int().min(1).max(100) });
-const maintenanceInput = z.strictObject({ performedAt: date, summary: z.string().trim().min(1).max(1000), notes: z.string().trim().max(4000).nullable() });
+const maintenanceInput = z.strictObject({
+  performedAt: date,
+  summary: z.string().trim().min(1).max(1000),
+  notes: z.string().trim().max(4000).nullable(),
+  result: z.enum(maintenanceResults),
+});
+const maintenanceQuery = z.object({ page, pageSize: z.coerce.number().int().min(1).max(100).default(10) });
 const listQuery = inventoryFilterQuery.safeExtend({
   page, pageSize: z.coerce.number().int().min(1).max(100).default(20),
 });
@@ -41,10 +48,16 @@ const choiceQuery = z.object({
 });
 const responseRecord = z.looseObject({
   id,
+  createdAt: z.iso.datetime().nullable().optional().meta({ description: 'Creation time; null for older records without a known creation time.' }),
   updatedAt: z.iso.datetime().optional(),
   logoUrl: z.string().nullable().optional().meta({ description: 'Readable service provider logo: an absolute HTTPS URL or a bounded 192 × 192 JPEG data URL.' }),
 });
-const responseMaintenance = z.object({ ...maintenanceInput.shape, id });
+const responseMaintenance = maintenanceInput.extend({
+  id,
+  result: maintenanceInput.shape.result.nullable(),
+  registrar: z.object({ name: z.string().nullable() }).nullable(),
+  registeredAt: z.iso.datetime().nullable(),
+});
 const responseId = z.object({ id });
 const responseCount = z.object({ count: z.number().int().nonnegative() });
 const responseTotal = z.object({ total: z.number().int().nonnegative() });
@@ -55,6 +68,7 @@ const responseListRecord = responseRecord.extend({
 const responseChoice = z.object({ id: z.string(), label: z.string(), logoUrl: z.string().optional() });
 const responseFields = z.object({
   view: z.array(z.string()), create: z.array(z.string()),
+  sort: z.array(z.string()),
   edit: z.array(z.string()), batchEdit: z.array(z.string()),
 });
 const operationHeader = z.object({ 'idempotency-key': z.string().meta({ description: 'Timestamp in milliseconds, a dot, and a UUID v4.' }) });
@@ -112,15 +126,18 @@ export default defineApiRoutes((app: Application) => {
     await next();
   }), describeRoute({
     tags, summary: 'List inventory', operationId: 'listInventory',
-    description: 'Requires View. Filters must belong to the inventory kind and are combined with AND.',
+    description: 'Requires View. The nested condition group is ANDed with flat filters. Sort accepts readable scalar fields or a readable to-one relation name.',
     responses: { '200': listResponse(responseListRecord, responseTotal), ...apiErrorResponses },
   }), apiValidator('param', collectionParams), apiValidator('query', listQuery), async (context) =>
     context.json(await service.list(context.var.authz, context.req.valid('param').kind, context.req.valid('query'))));
 
   router.get('/inventory/:kind/expiryCounts', ...authenticated, describeRoute({
     tags, summary: 'Count inventory records by expiry', operationId: 'countInventoryExpiry',
-    description: 'Requires View and the expiry date field. Counts respect filters other than the selected expiry bucket.',
-    responses: { '200': dataResponse(z.object({ total: z.number().int().nonnegative(), upcoming: z.number().int().nonnegative(), today: z.number().int().nonnegative(), expired: z.number().int().nonnegative() })), ...apiErrorResponses },
+    description: 'Requires View and the expiry date field. Counts apply all filters except the selected quick bucket. Reminder counts require a readable reminder switch.',
+    responses: { '200': dataResponse(z.object({
+      total: responseCount.shape.count, upcoming: responseCount.shape.count, today: responseCount.shape.count,
+      expired: responseCount.shape.count, missing: responseCount.shape.count, reminders: responseCount.shape.count.optional(),
+    })), ...apiErrorResponses },
   }), apiValidator('param', collectionParams), apiValidator('query', inventoryFilterQuery), async (context) => context.json({
     data: await service.expiryCounts(context.var.authz, context.req.valid('param').kind, context.req.valid('query')),
   }));
@@ -134,8 +151,10 @@ export default defineApiRoutes((app: Application) => {
 
   router.get('/inventory/servers/:id/maintenance', ...authenticated, describeRoute({
     tags, summary: 'List server maintenance records', operationId: 'listInventoryServerMaintenance',
-    responses: { '200': dataResponse(z.array(responseMaintenance)), ...apiErrorResponses, '404': apiErrorResponse(404) },
-  }), apiValidator('param', maintenanceParams), async (context) => context.json({ data: await service.listMaintenance(context.var.authz, context.req.valid('param').id) }));
+    description: 'Newest performed date first. Older records have null result, registrar and registration time.',
+    responses: { '200': listResponse(responseMaintenance, responseTotal), ...apiErrorResponses, '404': apiErrorResponse(404) },
+  }), apiValidator('param', maintenanceParams), apiValidator('query', maintenanceQuery), async (context) =>
+    context.json(await service.listMaintenance(context.var.authz, context.req.valid('param').id, context.req.valid('query'))));
 
   router.get('/inventory/:kind/formFields', ...authenticated, describeRoute({
     tags, summary: 'Get permitted inventory form fields', operationId: 'getInventoryFormFields',
@@ -186,7 +205,9 @@ export default defineApiRoutes((app: Application) => {
   });
 
   router.post('/inventory/servers/:id/maintenance', ...authenticated, describeRoute({
-    tags, summary: 'Record completed server maintenance', operationId: 'createInventoryServerMaintenance', responses: { '201': dataResponse(responseMaintenance), ...writeErrors },
+    tags, summary: 'Record work performed offline', operationId: 'createInventoryServerMaintenance',
+    description: 'The server records the authenticated registrar and the current registration time.',
+    responses: { '201': dataResponse(responseMaintenance), ...writeErrors },
   }), requireOperationKey, apiValidator('header', operationHeader), apiValidator('param', maintenanceParams), apiValidator('json', maintenanceInput), async (context) => {
     const { id } = context.req.valid('param');
     const input = context.req.valid('json');

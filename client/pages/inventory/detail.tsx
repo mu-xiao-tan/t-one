@@ -1,10 +1,9 @@
 import { useCan } from '@nocobase/app-plugin-authorization/client';
 import { useTranslation } from '@nocobase/i18n/client';
 import { useId } from 'react';
-import { Link, Outlet, useLocation } from 'react-router';
+import { Outlet } from 'react-router';
 import { RouteDrawer } from '#components/route-drawer';
 import { RecordLink } from '#components/record-link';
-import { Button } from '#components/ui/button';
 import { useListData } from '#hooks/use-list-data';
 import { inventoryExpiryBounds } from '../../../shared/inventory-expiry.js';
 import { inventory, type InventoryField, type InventoryKind } from '../../../shared/inventory.js';
@@ -19,14 +18,8 @@ import { inventoryPath, recordName, selectedIds, useInventoryAccess, useInventor
 import { InventoryRowActions, InventoryValue } from './values.js';
 import { useInventoryFields } from './permissions.js';
 import { ProviderLogoImage } from './provider-links.js';
-
-export interface MaintenanceRecord {
-  readonly id: string;
-  readonly performedAt: string;
-  readonly summary: string;
-  readonly notes: string | null;
-}
-export type MaintenanceList = { readonly data: readonly MaintenanceRecord[] };
+import { ServerMaintenance } from './maintenance.js';
+import { ServerResources } from './server-resources.js';
 
 export default function InventoryDetails() {
   const { kind, id = '' } = useInventoryRoute();
@@ -46,14 +39,14 @@ export default function InventoryDetails() {
       headerActions={record ? <InventoryRowActions kind={kind} record={record} canEdit={edit.can} canDelete={remove.can} allowedFields={fields?.edit} detail /> : null}
       footer={<OverlayCancel />}
     >
-      {!view.can ? <AccessFeedback access={view} /> : record ? <DetailsBody key={record.id} kind={kind} record={record} canEdit={edit.can && record.allowedActions?.edit === true && Boolean(fields?.edit.includes('notes'))} /> :
+      {!view.can ? <AccessFeedback access={view} /> : record ? <DetailsBody key={record.id} kind={kind} record={record} canRecordMaintenance={edit.can && record.allowedActions?.edit === true && Boolean(fields?.edit.includes('notes'))} /> :
         <ReadFeedback identity={path} error={request.error} retry={request.reload} />}
-      <Outlet />
+      <Outlet context={kind === 'servers' ? record?.id : undefined} />
     </RouteDrawer>
   );
 }
 
-function DetailsBody({ kind, record, canEdit }: { readonly kind: InventoryKind; readonly record: InventoryRecord; readonly canEdit: boolean }) {
+function DetailsBody({ kind, record, canRecordMaintenance }: { readonly kind: InventoryKind; readonly record: InventoryRecord; readonly canRecordMaintenance: boolean }) {
   const { t } = useTranslation();
   const sectionId = useId();
   const today = supportsExpiry(kind) ? inventoryExpiryBounds().today : undefined;
@@ -84,7 +77,8 @@ function DetailsBody({ kind, record, canEdit }: { readonly kind: InventoryKind; 
           <dd><InventoryValue value={record.updatedAt} /></dd>
         </div>
       </dl> : null}
-      {kind === 'servers' ? <ServerDetails id={record.id} canViewMaintenance={Object.hasOwn(record, 'notes')} canEdit={canEdit} /> : null}
+      {kind === 'servers' ? <ServerResources id={record.id} /> : null}
+      {kind === 'servers' ? <ServerMaintenance id={record.id} canViewMaintenance={Object.hasOwn(record, 'notes')} canEdit={canRecordMaintenance} /> : null}
       {kind === 'servers' ? <AgentPanel serverId={record.id} /> : null}
     </div>
   );
@@ -130,48 +124,4 @@ function RelatedValue({ kind, field, value }: { readonly kind: InventoryKind; re
       {page.can && target && target !== 'users' ? <RecordLink to={`/${inventoryRoutes[target]}/${encodeURIComponent(id)}`}>{label}</RecordLink> : label}
     </li>)}
   </ul>;
-}
-
-const maintenanceDate: InventoryField = { key: 'performedAt', label: ['Date performed', '维护日期'], type: 'date' };
-
-function ServerDetails({ id, canViewMaintenance, canEdit }: { readonly id: string; readonly canViewMaintenance: boolean; readonly canEdit: boolean }) {
-  const { t } = useTranslation();
-  const { search } = useLocation();
-  const path = `${inventoryPath('servers', id)}/maintenance`;
-  const request = useListData<MaintenanceList>(path, { active: canViewMaintenance, scopes: [path] });
-  const deployments = useRelatedListAccess('deployments');
-  const dockers = useRelatedListAccess('dockers');
-  const serverFilter = `?${new URLSearchParams({ serverId: id })}`;
-  return (
-    <>
-      {deployments || dockers ? <section className='flex flex-col gap-2 border-t pt-4'>
-        <h3 className='text-base font-medium'>{t('inventory.related')}</h3>
-        <div className='flex flex-wrap gap-2'>
-          {deployments ? <Button variant='outline' nativeButton={false} render={<Link to={{ pathname: '/deployments', search: serverFilter }} />}>{t('inventory.deployments.title')}</Button> : null}
-          {dockers ? <Button variant='outline' nativeButton={false} render={<Link to={{ pathname: '/dockers', search: serverFilter }} />}>{t('inventory.dockers.title')}</Button> : null}
-        </div>
-      </section> : null}
-      {canViewMaintenance ? <section className='flex flex-col gap-3 border-t pt-4'>
-        <div className='flex flex-wrap items-center justify-between gap-2'>
-          <h3 className='text-base font-medium'>{t('inventory.maintenance.title')}</h3>
-          {canEdit ? <Button variant='outline' nativeButton={false} render={<Link to={{ pathname: 'maintenance', search }} />}>{t('inventory.maintenance.add')}</Button> : null}
-        </div>
-        {request.error || !request.data ? <ReadFeedback identity={path} error={request.error} retry={request.reload} /> : request.data.data.length ? (
-          <ul className='divide-y rounded-md border text-sm'>
-            {request.data.data.map((entry) => <li key={entry.id} className='flex flex-col gap-1 p-3'>
-              <time dateTime={entry.performedAt} className='text-muted-foreground'><InventoryValue field={maintenanceDate} value={entry.performedAt} /></time>
-              <p className='font-medium whitespace-pre-wrap wrap-anywhere'>{entry.summary}</p>
-              {entry.notes ? <p className='whitespace-pre-wrap wrap-anywhere'>{entry.notes}</p> : null}
-            </li>)}
-          </ul>
-        ) : <p className='text-sm text-muted-foreground'>{t('inventory.maintenance.empty')}</p>}
-      </section> : null}
-    </>
-  );
-}
-
-function useRelatedListAccess(kind: InventoryKind) {
-  const page = useCan({ resource: { type: 'page', id: inventoryResource(kind) }, action: 'access' });
-  const view = useInventoryAccess(kind, 'view');
-  return page.can && view.can;
 }

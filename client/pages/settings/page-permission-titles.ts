@@ -9,12 +9,14 @@ const common: readonly InventoryOverlay[] = ['new', 'detail', 'detail-edit', 'ed
  * Keys are existing route names; values are application translation keys.
  * Do not add navigation/breadcrumbs or change authorization ids just to name a permission.
  */
-export const pagePermissionTitles: PagePermissionTitles = Object.fromEntries(
-  inventoryKinds.flatMap((kind) => {
+export const pagePermissionTitles: PagePermissionTitles = {
+  'servers-detail-deployments-new': overlayTitle('deployments', 'new'),
+  'servers-detail-dockers-new': overlayTitle('dockers', 'new'),
+  ...Object.fromEntries(inventoryKinds.flatMap((kind) => {
     const overlays: InventoryOverlay[] = [...common];
     if (supportsInventoryBatch(kind)) overlays.push('batch', 'batch-remove');
     if (supportsExpiry(kind)) overlays.push('renew');
     if (kind === 'servers') overlays.push('detail-maintenance');
     return overlays.map((overlay) => [`${inventoryRoutes[kind]}-${overlay}`, overlayTitle(kind, overlay)]);
-  }),
-);
+  })),
+};
