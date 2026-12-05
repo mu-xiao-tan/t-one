@@ -227,8 +227,8 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 - **A22 · 落盘回归通过，服务实报待验**：在 `Agent.Server` 的 7601 x64 上，用管理员会话在隔离临时目录运行 `TestOwnedRuntimeTempCanBePublished`。原版在创建后检查文件时返回 `Access is denied`；修正版在同一创建句柄请求 `FILE_READ_ATTRIBUTES` 后，成功写入、刷盘、发布并读回录制标记。未改 ACL、未更新正在运行的 `0.1.3`；本测试不是 SCM 服务账号下的真实采集与上报验收。
 - **`0.1.4` 单机试点 · 切换前失败**：[落盘修复](https://github.com/mu-xiao-tan/t-one/pull/16) 合并后由 [GitHub Actions](https://github.com/mu-xiao-tan/t-one/actions/runs/47458085361) 签名；三套资产均独立验签、核对包摘要，并确认[公开下载](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.4)与草稿一致。仅 `Agent.Server` 收到分配，`2026-12-05 01:03:06 UTC` 回执直接从 `waiting` 进入 `failed`，无 `updating` 回执；仍为 `0.1.3` 在线，无监控样本。`Agent.Cola` 保持 `0.1.2` 并持续上报。
 - **目标机已复现压缩包下载超时**：`Agent.Server` 的本机更新日志为 `release download or staging failed`。独立诊断程序在同机通过清单验签和兼容性校验，压缩包下载于 `122.60s` 返回 `context deadline exceeded`；`0.1.4` 版本目录未创建。旧更新器为所有发布请求共用两分钟 HTTP 时限，尚未进入解包或安装路径。未重试升级或调整服务。
-- **`0.1.5` 单机试点 · 待手动换版**：[下载时限修复](https://github.com/mu-xiao-tan/t-one/pull/17) 在旧实现下复现、修复后更新模块回归和 Windows 构建通过。三套 [发布资产](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.5) 独立验签及摘要通过，公开兼容包与草稿一致。先准备同一签名包内的独立程序，避免旧计划任务领取试点分配；尚未下发、未换版，不覆盖既有更新器。
-- **A24 · 阻塞**：独立旧版虚机停在 Microsoft 许可确认页，未接受许可，也未核实该镜像已到 SP1 Build 7601。业务机试点不代替隔离验收；Windows 启动失败回退、断线重启补报和真实图表尚未在隔离环境验收，现有 `Agent.Server` 不用于故障注入。
+- **`0.1.5` 单机试点 · 手动签名换版和三项资源实报通过**：[下载时限修复](https://github.com/mu-xiao-tan/t-one/pull/17) 在旧实现下复现、修复后更新模块回归和 Windows 构建通过。三套 [发布资产](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.5) 独立验签及摘要通过，公开兼容包与草稿一致。暂停旧计划任务后，仅向 `Agent.Server` 分配 `0.1.5`；操作者用已验签的新版程序执行 `update`，在 `2026-12-05 01:55:06 UTC` 收到成功回执。看板确认新版在线，收到 CPU、物理内存、系统卷的实时值和连续两条完整分钟样本，实际页面显示三条历史曲线。`Agent.Cola` 保持 `0.1.2` 并持续上报。此试点未覆盖既有独立更新器；需恢复临时暂停的计划任务，但这不代表旧更新器获得了下载时限修复。
+- **A24 · 阻塞**：独立旧版虚机停在 Microsoft 许可确认页，未接受许可，也未核实该镜像已到 SP1 Build 7601。业务机试点已验证资源图表，但不代替在隔离环境和标准版目标上的验收；Windows 启动失败自动回退和断线重启补报仍未验，现有 `Agent.Server` 不用于故障注入。
 
 ## 证据记录与最终放行
 
