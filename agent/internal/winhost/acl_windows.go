@@ -207,15 +207,20 @@ func openRuntimeFile(path string, access, sharing, disposition uint32, security 
 		return nil, &os.PathError{Op: "检查 Agent 目录", Path: dir, Err: err}
 	}
 	defer windows.CloseHandle(handle)
+	return openRuntimeFileIn(handle, path, base, access, sharing, disposition, security, owned)
+}
+
+func openRuntimeFileIn(dir windows.Handle, path, base string, access, sharing, disposition uint32, security *windows.SECURITY_DESCRIPTOR, owned bool) (*os.File, error) {
 	name, err := windows.NewNTUnicodeString(base)
 	if err != nil {
 		return nil, &os.PathError{Op: "打开 Agent 状态文件", Path: path, Err: err}
 	}
-	attrs := windows.OBJECT_ATTRIBUTES{RootDirectory: handle, ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE, SecurityDescriptor: security}
+	attrs := windows.OBJECT_ATTRIBUTES{RootDirectory: dir, ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE, SecurityDescriptor: security}
 	attrs.Length = uint32(unsafe.Sizeof(attrs))
 	var file windows.Handle
 	var status windows.IO_STATUS_BLOCK
-	err = windows.NtCreateFile(&file, access, &attrs, &status, nil, 0, sharing,
+	// 文件类型、重解析点和硬链接检查需要读取属性，即使调用者只写内容。
+	err = windows.NtCreateFile(&file, access|windows.FILE_READ_ATTRIBUTES, &attrs, &status, nil, 0, sharing,
 		disposition, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	if err != nil {
 		if status, ok := err.(windows.NTStatus); ok {

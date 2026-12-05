@@ -114,3 +114,57 @@ func TestProtectedFileCanBePublishedWithItsFinalPermissions(t *testing.T) {
 		t.Fatalf("未读到更新后的设备身份：%q, %v", value, err)
 	}
 }
+
+// 不启动或替换已安装的服务；整个写入及发布流程只使用测试目录。
+func TestOwnedRuntimeTempCanBePublished(t *testing.T) {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
+		t.Fatal(err)
+	}
+	defer token.Close()
+	if !token.IsElevated() {
+		t.Skip("需要提升的 Windows 管理员会话")
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := createDir(dir, ServiceWrite); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := openHandle(dir, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.FILE_TRAVERSE, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	security, err := runtimeFileSecurity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = ".agent-test"
+	f, err := openRuntimeFileIn(handle, filepath.Join(dir, name), name, windows.FILE_GENERIC_WRITE, shareAll, windows.FILE_CREATE, security, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := io.WriteString(f, "true\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const published = "recording"
+	path := filepath.Join(dir, published)
+	if err := ReplaceFile(f.Name(), path); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := openRuntimeFileIn(handle, path, published, windows.FILE_GENERIC_READ, shareAll, windows.FILE_OPEN, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.Close()
+	got, err := io.ReadAll(marker)
+	if err != nil || string(got) != "true\n" {
+		t.Fatalf("未读到已发布的录制标记：%q, %v", got, err)
+	}
+}
