@@ -223,7 +223,7 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 - **Agent.Server 后续操作边界**：无法克隆业务机；操作者允许短暂中断或重启 `TOneAgent` 并手工执行命令，前提是不修改业务系统。可在本机检查服务路径、现版文件及恢复准备；不得将这项许可视为发布放行。故意制造启动失败、断网或中断更新仍只在隔离环境进行。
 - **Agent.Server 现版重启基线通过**：SCM 为自动启动，服务账号为 `NT AUTHORITY\LocalService`，二进制指向 `versions\0.1.1-rc.2\t-one-agent.exe`。操作者用独立更新器执行 `service restart` 后，服务 `RUNNING`，PID `2460 → 5264`，系统及服务退出码均为 `0`，`current` 保持 `0.1.1-rc.2`。看板收到恢复后的同版本在线心跳（`2026-12-04 23:24:59 UTC`），无待执行升级。
 - **Agent.Server 单机试点 · A14 正常换版通过、A22 上报失败**：经授权公开 [0.1.3 原签名资产](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.3)，匿名下载的 Windows 两种包与草稿逐字节一致，独立验签及摘要校验通过。仅向 `Agent.Server` 分配 `0.1.3`，看板于 `2026-12-05 00:08:11 UTC` 收到自动更新成功回执，随后持续收到 `0.1.3` 心跳，但仍无实时及分钟历史监控样本；未给 `Agent.Cola` 分配此版本，其 `0.1.2` 持续上报。[试点记录](https://github.com/mu-xiao-tan/t-one/pull/14#issuecomment-7428012853)
-- **上报定位**：目标机确认 `TOneAgent` 的服务 SID 为 `UNRESTRICTED`，`state` 目录和已创建的 `monitoring-lock` 均有预期的服务 SID 访问条目。待核对锁文件所有者与录制标记、待发送样本是否存在；未改权限、未重启服务。
+- **上报定位**：服务 SID 为 `UNRESTRICTED`，`state` 与 `monitoring-lock` 均有预期的服务 SID 访问条目，锁文件所有者也是 `NT SERVICE\TOneAgent`。现场有 19 个监控临时文件，但没有录制标记、暂存样本或待发送批次，故障位于创建临时文件之后、发布录制标记之前；未改权限、未重启服务。
 - **A24 · 阻塞**：独立旧版虚机停在 Microsoft 许可确认页，未接受许可，也未核实该镜像已到 SP1 Build 7601。业务机试点不代替隔离验收；Windows 启动失败回退、断线重启补报和真实图表尚未在隔离环境验收，现有 `Agent.Server` 不用于故障注入。
 
 ## 证据记录与最终放行
