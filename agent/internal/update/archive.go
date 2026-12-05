@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 const (
@@ -19,6 +20,9 @@ const (
 )
 
 func (s *releaseStore) download(ctx context.Context, dst io.Writer, rel release) error {
+	// 不沿用发布信息的两分钟时限，但仍受调用者和自身时限约束。
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
 	res, err := s.get(ctx, rel.archive, "application/octet-stream")
 	if err != nil {
 		return err

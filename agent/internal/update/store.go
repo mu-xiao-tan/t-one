@@ -102,9 +102,6 @@ func (s Store) open() (releaseStore, error) {
 		r.client = *s.Client
 	}
 	r.client.Jar = nil
-	if r.client.Timeout <= 0 || r.client.Timeout > 2*time.Minute {
-		r.client.Timeout = 2 * time.Minute
-	}
 	r.client.CheckRedirect = r.checkRedirect
 	return r, nil
 }
@@ -148,6 +145,9 @@ func (s *releaseStore) get(ctx context.Context, address, accept string) (*http.R
 }
 
 func (s *releaseStore) read(ctx context.Context, address, accept string, limit int64) ([]byte, error) {
+	// 发布信息和签名体积小；大包下载单独使用更新命令的剩余时间。
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	res, err := s.get(ctx, address, accept)
 	if err != nil {
 		return nil, err
