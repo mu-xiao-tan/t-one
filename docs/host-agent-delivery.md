@@ -121,7 +121,7 @@ Agent 与 T-One 应用独立发布。仅在后文平台矩阵验收后声明发�
 
 GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `AGENT_SIGNING_PUBLIC_KEY_BASE64`（32 字节公钥的 Base64），保护环境及 `agent-v*` 标签。只给已合入 `main` 的提交打标签。`agent-vX.Y.Z-rc.N` 公开为预发布，只供安装验收，不进入稳定设备更新；`agent-vX.Y.Z` 则由 Actions 签名并上传到未公开的发布草稿。
 
-稳定版的非公开草稿包含 Linux、Windows 标准版与兼容版，用于验签及隔离验收；A14 与 A24 未通过前，不公开含 Windows 资产的草稿，也不分配 Windows 稳定升级。下述 `0.1.3` 单机试点是经明确授权的特例，不改变后续版本的放行条件。已有 `agent-v0.1.1` 草稿及标签不覆盖、不公开，不用于 P9 或 P11 更新。
+稳定版的非公开草稿包含 Linux、Windows 标准版与兼容版，用于验签及隔离验收；A14 与 A24 未通过前，不公开含 Windows 资产的草稿，也不分配 Windows 稳定升级。下述 `0.1.3` 和 `0.1.4` 单机试点均为分别授权的特例，不改变后续版本的放行条件。已有 `agent-v0.1.1` 草稿及标签不覆盖、不公开，不用于 P9 或 P11 更新。
 
 稳定版先在隔离设备验证草稿中的同一批资产，确认更新及回退后，由维护者发布草稿，不重新构建或替换文件。发布后从公开地址匿名下载并独立验签，对比已验收摘要。在公开产物复验前，不给现有设备分配目标版本。
 
@@ -225,6 +225,7 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 - **Agent.Server 单机试点 · A14 正常换版通过、A22 上报失败**：经授权公开 [0.1.3 原签名资产](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.3)，匿名下载的 Windows 两种包与草稿逐字节一致，独立验签及摘要校验通过。仅向 `Agent.Server` 分配 `0.1.3`，看板于 `2026-12-05 00:08:11 UTC` 收到自动更新成功回执，随后持续收到 `0.1.3` 心跳，但仍无实时及分钟历史监控样本；未给 `Agent.Cola` 分配此版本，其 `0.1.2` 持续上报。[试点记录](https://github.com/mu-xiao-tan/t-one/pull/14#issuecomment-7428012853)
 - **上报定位**：服务 SID 为 `UNRESTRICTED`，`state` 与 `monitoring-lock` 均有预期的服务 SID 访问条目，锁文件所有者也是 `NT SERVICE\TOneAgent`。现场有 19 个监控临时文件，但没有录制标记、暂存样本或待发送批次，故障位于创建临时文件之后、发布录制标记之前；未改权限、未重启服务。
 - **A22 · 落盘回归通过，服务实报待验**：在 `Agent.Server` 的 7601 x64 上，用管理员会话在隔离临时目录运行 `TestOwnedRuntimeTempCanBePublished`。原版在创建后检查文件时返回 `Access is denied`；修正版在同一创建句柄请求 `FILE_READ_ATTRIBUTES` 后，成功写入、刷盘、发布并读回录制标记。未改 ACL、未更新正在运行的 `0.1.3`；本测试不是 SCM 服务账号下的真实采集与上报验收。
+- **`0.1.4` 单机试点 · 切换前失败**：[落盘修复](https://github.com/mu-xiao-tan/t-one/pull/16) 合并后由 [GitHub Actions](https://github.com/mu-xiao-tan/t-one/actions/runs/47458085361) 签名；三套资产均独立验签、核对包摘要，并确认[公开下载](https://github.com/mu-xiao-tan/t-one/releases/tag/agent-v0.1.4)与草稿一致。仅 `Agent.Server` 收到分配，`2026-12-05 01:03:06 UTC` 回执直接从 `waiting` 进入 `failed`，无 `updating` 回执；仍为 `0.1.3` 在线，无监控样本。待从本机更新日志读取失败阶段，未重试或调整服务。`Agent.Cola` 保持 `0.1.2` 并持续上报。
 - **A24 · 阻塞**：独立旧版虚机停在 Microsoft 许可确认页，未接受许可，也未核实该镜像已到 SP1 Build 7601。业务机试点不代替隔离验收；Windows 启动失败回退、断线重启补报和真实图表尚未在隔离环境验收，现有 `Agent.Server` 不用于故障注入。
 
 ## 证据记录与最终放行
