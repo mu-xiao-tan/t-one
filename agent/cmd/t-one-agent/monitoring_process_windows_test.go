@@ -8,9 +8,10 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf16"
+	"unsafe"
 
 	"github.com/mu-xiao-tan/t-one/agent/internal/client"
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsProcessRankingsUseMachineDeltasAndProcessIdentity(t *testing.T) {
@@ -119,32 +120,45 @@ func TestWindowsProcessTrackingDoesNotInferAbsenceFromIncompleteSnapshot(t *test
 	}
 }
 
-func TestWindowsProcessNamesCannotIncludePaths(t *testing.T) {
-	for _, tc := range []struct{ input, want string }{
-		{"工作.exe\x00", "工作.exe"},
-		{"worker.exe", ""}, // Must be NUL-terminated, or may be truncated.
-		{`C:\private\worker.exe` + "\x00", ""},
-		{"private/worker.exe\x00", ""},
-	} {
-		if got := windowsExecutableName(utf16.Encode([]rune(tc.input))); got != tc.want {
-			t.Errorf("basename for %q = %q; want %q", tc.input, got, tc.want)
+func TestWindowsSnapshotNamesStayWithinTheirEntry(t *testing.T) {
+	var entry [128]uint16
+	name := windows.NTUnicodeString{Length: 20, MaximumLength: 20, Buffer: &entry[2]}
+	data := unsafe.Slice((*byte)(unsafe.Pointer(&entry[0])), int(unsafe.Sizeof(entry)))
+	copy(entry[2:], []uint16{'w', 'o', 'r', 'k', 'e', 'r', '.', 'e', 'x', 'e'})
+	if got := windowsExecutableName(name, data); got != "worker.exe" {
+		t.Fatalf("快照中的完整进程名 = %q", got)
+	}
+	for _, bounded := range [][]byte{data[:22], data[6:]} {
+		if got := windowsExecutableName(name, bounded); got != "" {
+			t.Fatalf("跨条目的进程名不得使用：%q", got)
 		}
+	}
+	entry[2] = '\\'
+	if got := windowsExecutableName(name, data); got != "" {
+		t.Fatalf("不得上报进程路径：%q", got)
 	}
 }
 
-func TestWindowsToolhelpReadsCurrentExecutableAndWorkingSet(t *testing.T) {
+func TestWindowsSystemSnapshotReadsCurrentProcessAndSystemService(t *testing.T) {
 	path, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	var self windowsProcess
-	enumerateWindowsProcesses(ctx, func(p windowsProcess) {
+	var scanner processScanner
+	var self, services windowsProcess
+	complete := scanner.enumerateWindowsProcesses(ctx, func(p windowsProcess) {
 		if p.pid == uint32(os.Getpid()) {
 			self = p
 		}
+		if strings.EqualFold(p.name, "services.exe") {
+			services = p
+		}
 	})
+	if !complete || services.pid == 0 || services.start == 0 || !services.hasRSS || services.rss == 0 {
+		t.Fatalf("系统服务的原生统计缺失：%+v，快照完整=%t", services, complete)
+	}
 	if want := filepath.Base(path); !strings.EqualFold(self.name, want) || self.start == 0 || !self.hasRSS || self.rss == 0 {
 		t.Fatalf("native observation = %+v; want basename %q with creation and working-set counters", self, want)
 	}
