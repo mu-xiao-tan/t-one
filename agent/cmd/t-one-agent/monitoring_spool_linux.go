@@ -107,9 +107,13 @@ func (s *monitoringSpool) prune(now time.Time) error {
 			return err
 		}
 		if files.dir != s.dir && len(batches) == 0 {
-			if _, err := os.Stat(files.path(monitoringStaging)); errors.Is(err, fs.ErrNotExist) {
-				if err := deleteMonitoringFile(files.dir, files.path("recording")); err != nil {
-					return err
+			_, legacyErr := os.Stat(files.path(monitoringStaging))
+			_, telemetryErr := os.Stat(files.path(monitoringTelemetryStaging))
+			if errors.Is(legacyErr, fs.ErrNotExist) && errors.Is(telemetryErr, fs.ErrNotExist) {
+				for _, marker := range [...]string{"recording", monitoringTelemetryMarker} {
+					if err := deleteMonitoringFile(files.dir, files.path(marker)); err != nil {
+						return err
+					}
 				}
 				if err := deleteMonitoringFile(s.root, files.dir); err != nil {
 					return err

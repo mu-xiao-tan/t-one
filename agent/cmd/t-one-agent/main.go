@@ -84,6 +84,8 @@ func (app application) run(ctx context.Context, args []string) error {
 		return app.service(ctx, rest)
 	case "update", "_auto-update":
 		return app.update(ctx, cmd, rest)
+	case "docker-helper":
+		return app.runDockerHelper(ctx, rest)
 	case "run":
 		if len(rest) != 0 {
 			return errors.New("run 不接受参数")

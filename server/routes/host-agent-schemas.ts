@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { deviceResults } from '../providers/host-agent-lifecycles.js';
+import { inventoryProfile } from '../providers/host-agent-inventory.js';
 import {
   invitePattern, maxConfigRevision, reportedVersionPattern, stableVersionPattern, states,
 } from '../providers/host-agent-state.js';
@@ -29,7 +30,7 @@ const resourcePercent = z.number().min(0).max(100).nullable();
 const resourceSnapshot = z.strictObject({
   cpuPercent: resourcePercent, memoryPercent: resourcePercent, rootDiskPercent: resourcePercent,
 });
-const heartbeatFields = { version: reportedVersion, arch: z.literal('amd64'), appliedRevision: revision, intervalSeconds };
+const heartbeatFields = { version: reportedVersion, arch: z.literal('amd64'), appliedRevision: revision, intervalSeconds, inventoryProfile: inventoryProfile.optional() };
 export const heartbeatInput = z.discriminatedUnion('os', [
   z.strictObject({
     ...heartbeatFields, os: z.literal('linux'), build: z.literal('standard'),
@@ -53,12 +54,14 @@ export const targetResponse = z.object({ id, version: stableVersion });
 export const policyResponse = z.object({ update: targetResponse.nullable() });
 export const heartbeatResponse = policyResponse.extend({
   revision, intervalSeconds: intervalSeconds.nullable(), acceptsResourceSnapshot: z.literal(true),
+  acceptsInventoryProfile: z.literal(true),
   monitoring: monitoringPolicy.optional(),
 });
 export const detailResponse = summaryResponse.extend({
   serverId: id, os: z.string().nullable(), arch: z.string().nullable(), build: z.string().nullable(),
   monitoringSupported: z.literal(true).optional(),
   inviteExpiresAt: timestamp.nullable(),
+  inventoryProfileReportedAt: timestamp.nullable(),
   resourceSnapshot: resourceSnapshot.extend({ reportedAt: timestamp, stale: z.boolean() }).nullable(),
   config: z.object({ revision, intervalSeconds: intervalSeconds.nullable(), appliedRevision: revision.nullable(), effectiveIntervalSeconds: intervalSeconds.nullable() }),
   update: targetResponse.extend({ waveId: id.nullable(), status: z.enum(['waiting', 'paused', 'unknown', ...deviceResults]), enabled: z.boolean(), updatedAt: timestamp, message: z.null() }).nullable(),

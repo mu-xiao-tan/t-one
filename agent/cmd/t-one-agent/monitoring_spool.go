@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,12 +20,12 @@ import (
 
 const (
 	monitoringRetention = 7 * 24 * time.Hour
-	// Each sealed/staging file is bounded to 8 KiB. With normally full offline
-	// batches the cap fits one week of minute samples; repeated intermittent
-	// failures can seal smaller batches and hit the count cap earlier.
-	monitoringMaxBatches = 512
-	monitoringFileLimit  = 8 << 10
-	monitoringStaging    = "staging.json"
+	// 30 分钟为一个文件，保留原有文件数上限；新文件与旧 Agent 的读取空间隔离。
+	monitoringMaxBatches       = 512
+	monitoringFileLimit        = 256 << 10
+	monitoringStaging          = "staging.json"
+	monitoringTelemetryStaging = "staging-v1.json"
+	monitoringTelemetryMarker  = "recording-v1"
 )
 
 type monitoringSpool struct {
@@ -93,9 +95,45 @@ func (s *monitoringSpool) wasRecording() bool {
 	return err == nil && active
 }
 
+func (s *monitoringSpool) recordingTelemetry(enabled bool) error {
+	if err := s.checkDir(); err != nil {
+		if !enabled && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	active, err := readMonitoringMarker(s.path(monitoringTelemetryMarker))
+	if err == nil && active == enabled || !enabled && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return s.write(monitoringTelemetryMarker, enabled)
+}
+
+func (s *monitoringSpool) wasRecordingTelemetry() bool {
+	if s.checkDir() != nil {
+		return false
+	}
+	active, err := readMonitoringMarker(s.path(monitoringTelemetryMarker))
+	return err == nil && active
+}
+
 func readMonitoringSamples(filename string) ([]client.MonitoringSample, error) {
-	samples, err := readJSONWith[[]client.MonitoringSample](filename, openMonitoringSamples)
-	if err == nil && (len(samples) == 0 || len(samples) > client.MonitoringBatchSize) {
+	file, err := openMonitoringSamples(filename)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, monitoringFileLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > monitoringFileLimit {
+		return nil, fs.ErrInvalid
+	}
+	var samples []client.MonitoringSample
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&samples) != nil || decoder.Decode(new(any)) != io.EOF || len(samples) == 0 || len(samples) > client.MonitoringBatchSize {
 		return nil, fs.ErrInvalid
 	}
 	for i, sample := range samples {
@@ -108,11 +146,15 @@ func readMonitoringSamples(filename string) ([]client.MonitoringSample, error) {
 			}
 		}
 	}
-	return samples, err
+	return samples, nil
 }
 
 func (s *monitoringSpool) append(sample client.MonitoringSample) error {
-	samples, err := readMonitoringSamples(s.path(monitoringStaging))
+	staging := monitoringStaging
+	if sample.Telemetry != nil {
+		staging = monitoringTelemetryStaging
+	}
+	samples, err := readMonitoringSamples(s.path(staging))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -120,23 +162,29 @@ func (s *monitoringSpool) append(sample client.MonitoringSample) error {
 		return nil // No duplicate minute if the host falls back or restarts in the same minute.
 	}
 	if len(samples) == client.MonitoringBatchSize {
-		if _, err := s.seal(samples); err != nil {
+		if _, err := s.seal(staging, samples); err != nil {
 			return err
 		}
 		samples = nil
 	}
-	return s.write(monitoringStaging, append(samples, sample))
+	return s.write(staging, append(samples, sample))
 }
 
-func (s *monitoringSpool) seal(samples []client.MonitoringSample) (monitoringBatch, error) {
+func (s *monitoringSpool) seal(staging string, samples []client.MonitoringSample) (monitoringBatch, error) {
 	batch := monitoringBatch{at: samples[0].At, id: newMonitoringID()}
 	batch.name = fmt.Sprintf("%019d-%s.json", batch.at, batch.id)
-	err := replaceMonitoringFile(s.path(monitoringStaging), s.path(batch.name))
+	if staging == monitoringTelemetryStaging {
+		batch.name = strings.TrimSuffix(batch.name, ".json") + ".v1.json"
+	}
+	err := replaceMonitoringFile(s.path(staging), s.path(batch.name))
 	return batch, err
 }
 
 func parseMonitoringBatch(name string) (monitoringBatch, bool) {
-	const suffix = ".json"
+	suffix := ".json"
+	if strings.HasSuffix(name, ".v1.json") {
+		suffix = ".v1.json"
+	}
 	if len(name) != 19+1+36+len(suffix) || name[19] != '-' || !strings.HasSuffix(name, suffix) {
 		return monitoringBatch{}, false
 	}
@@ -208,7 +256,7 @@ func (f monitoringFiles) pruneEntries(entries []os.DirEntry, cutoff int64) ([]mo
 			if err := remove(name); err != nil {
 				return nil, err
 			}
-		case name == monitoringStaging:
+		case name == monitoringStaging || name == monitoringTelemetryStaging:
 			samples, err := readMonitoringSamples(f.path(name))
 			if err != nil {
 				return nil, err
@@ -258,18 +306,25 @@ func (s *monitoringSpool) pending(now time.Time) ([]monitoringBatch, error) {
 		return batches, err
 	}
 	// Sealed records always precede staging. No UUID is exposed until the JSON is immutable.
-	samples, err := readMonitoringSamples(s.path(monitoringStaging))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+	var staged []monitoringBatch
+	for _, staging := range [...]string{monitoringStaging, monitoringTelemetryStaging} {
+		samples, err := readMonitoringSamples(s.path(staging))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		batch, err := s.seal(staging, samples)
+		if err != nil {
+			return nil, err
+		}
+		staged = append(staged, batch)
 	}
-	if err != nil {
-		return nil, err
+	if len(staged) == 2 && staged[0].at > staged[1].at {
+		staged[0], staged[1] = staged[1], staged[0]
 	}
-	batch, err := s.seal(samples)
-	if err != nil {
-		return nil, err
-	}
-	return []monitoringBatch{batch}, nil
+	return staged, nil
 }
 
 func (s *monitoringSpool) send(batch monitoringBatch, send func(client.MonitoringReport) error) error {

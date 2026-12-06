@@ -26,7 +26,7 @@ const options = {
   thresholds: z.strictObject({ cpu: percent, memory: percent, disk: percent }),
   notify: z.boolean(),
 };
-export const monitoringPolicy = z.strictObject({ revision, ...options });
+export const monitoringPolicy = z.strictObject({ revision, ...options, telemetryVersion: z.literal(1).optional() });
 export const monitoringInput = z.strictObject({ expectedRevision: revision, ...options });
 export type MonitoringPolicy = z.infer<typeof monitoringPolicy>;
 export type MonitoringInput = z.infer<typeof monitoringInput>;
@@ -34,11 +34,29 @@ export const defaultMonitoringPolicy: MonitoringPolicy = {
   revision: 0, processNames: [], probeUrls: [], thresholds: { cpu: null, memory: null, disk: null }, notify: false,
 };
 
+export const monitoringTelemetryVersion = 1;
+
+const dimensionId = z.string().regex(/^[0-9a-f]{16}$/u);
+const dimension = { id: dimensionId, name: z.string().min(1).max(96).refine((name) => Buffer.byteLength(name) <= 96 && !/[\p{Cc}]/u.test(name)) };
+const bytes = z.number().int().nonnegative();
+const rate = z.number().nonnegative().max(1e18).nullable();
+const link = z.number().int().positive().nullable();
+const load = z.number().nonnegative().max(1_000_000);
+const dimensions = <T extends { id: string },>(rows: readonly T[]) => unique(rows.map(({ id }) => id));
+const telemetry = z.strictObject({
+  load: z.strictObject({ one: load, five: load, fifteen: load }).nullable(),
+  volumes: z.array(z.strictObject({ ...dimension, totalBytes: bytes.positive(), usedBytes: bytes })
+    .refine(({ usedBytes, totalBytes }) => usedBytes <= totalBytes)).max(8).refine(dimensions),
+  interfaces: z.array(z.strictObject({ ...dimension, rxBytes: bytes.nullable(), txBytes: bytes.nullable(),
+    rxBytesPerSecond: rate, txBytesPerSecond: rate, rxLinkBitsPerSecond: link, txLinkBitsPerSecond: link })).max(8).refine(dimensions),
+  diskIo: z.array(z.strictObject({ ...dimension, readBytesPerSecond: rate, writeBytesPerSecond: rate })).max(8).refine(dimensions),
+});
+export type MonitoringTelemetry = z.infer<typeof telemetry>;
 export const monitoringMinute = 60_000;
 export const monitoringDay = 24 * 60 * monitoringMinute;
 export const monitoringFreshMs = 3 * monitoringMinute;
 const processRow = z.strictObject({ pid: z.number().int().positive().max(2_147_483_647), name: processName, cpuPercent: percent, rssBytes: z.number().int().nonnegative() });
-const sample = resource.extend({ at: epoch.refine((at) => at % monitoringMinute === 0) });
+const sample = resource.extend({ at: epoch.refine((at) => at % monitoringMinute === 0), telemetry: telemetry.optional() });
 const probeResult = z.strictObject({ url: probeUrl, status: z.number().int().min(100).max(599).nullable(), durationMs: z.number().int().min(0).max(60_000).nullable(), error: z.enum(['unreachable', 'blocked']).nullable() }).refine(({ status, durationMs, error }) =>
   error === null ? status !== null && durationMs !== null : status === null);
 const live = z.strictObject({
@@ -47,6 +65,7 @@ const live = z.strictObject({
   processes: z.strictObject({ complete: z.boolean(), cpu: z.array(processRow).max(5), memory: z.array(processRow).max(5),
     tracked: z.array(z.strictObject({ name: processName, state: z.enum(['running', 'stopped', 'unknown']) })).max(16).refine((rows) => unique(rows.map(({ name }) => name))) }),
   probes: z.array(probeResult).max(4).refine((rows) => unique(rows.map(({ url }) => url))),
+  telemetry: telemetry.optional(),
 });
 export const monitoringBatch = z.strictObject({ id: z.uuid(), samples: z.array(sample).max(30).refine((rows) => unique(rows.map(({ at }) => at))), live: live.optional() })
   .refine((batch) => batch.samples.length > 0 || batch.live !== undefined);
@@ -55,11 +74,17 @@ export type MonitoringSample = z.infer<typeof sample>;
 export type MonitoringLive = z.infer<typeof live>;
 
 const metric = z.object({ avg: z.number(), min: z.number(), max: z.number(), count: z.number().int().positive() }).nullable();
-export const monitoringQuery = z.object({ days: z.enum(['1', '7', '30']).default('1') });
+const telemetrySelection = z.string().regex(/^(?:catalog|load|(?:volume|network|disk):[0-9a-f]{16})$/u);
+export const monitoringQuery = z.object({ days: z.enum(['1', '7', '30']).default('1'), telemetry: telemetrySelection.optional() });
 export const monitoringResponse = z.object({
   policy: monitoringPolicy,
   windowEnd: epoch,
+  os: z.enum(['linux', 'windows']).optional(),
   live: live.extend({ receivedAt: epoch, stale: z.boolean() }).nullable(),
   historical: z.array(z.object({ at: epoch, spanSeconds: z.number().int(), cpu: metric, memory: metric, disk: metric })),
+  telemetryHistory: z.object({
+    choices: z.array(z.object({ key: telemetrySelection, name: z.string() })).max(25),
+    points: z.array(z.object({ at: epoch, spanSeconds: z.number().int(), metrics: z.array(metric).max(6) })).max(4_321),
+  }).optional(),
   events: z.array(z.object({ id: z.uuid(), key: z.string(), state: z.enum(['fault', 'recovered']), at: epoch })),
 });

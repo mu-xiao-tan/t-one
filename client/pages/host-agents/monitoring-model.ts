@@ -55,6 +55,42 @@ export interface MonitoringLive {
     readonly tracked: readonly { readonly name: string; readonly state: ProcessState }[];
   };
   readonly probes: readonly MonitoringProbe[];
+  readonly telemetry?: MonitoringTelemetry;
+}
+
+interface TelemetryDimension {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface MonitoringTelemetry {
+  readonly load: { readonly one: number; readonly five: number; readonly fifteen: number } | null;
+  readonly volumes: readonly (TelemetryDimension & { readonly totalBytes: number; readonly usedBytes: number })[];
+  readonly interfaces: readonly (TelemetryDimension & {
+    readonly rxBytes: number | null;
+    readonly txBytes: number | null;
+    readonly rxBytesPerSecond: number | null;
+    readonly txBytesPerSecond: number | null;
+    readonly rxLinkBitsPerSecond: number | null;
+    readonly txLinkBitsPerSecond: number | null;
+  })[];
+  readonly diskIo: readonly (TelemetryDimension & { readonly readBytesPerSecond: number | null; readonly writeBytesPerSecond: number | null })[];
+}
+
+export interface TelemetryChoice {
+  readonly key: string;
+  readonly name: string;
+}
+
+export interface TelemetryPoint {
+  readonly at: number;
+  readonly spanSeconds: number;
+  readonly metrics: readonly (MonitoringAggregate | null)[];
+}
+
+export interface TelemetryHistory {
+  readonly choices: readonly TelemetryChoice[];
+  readonly points: readonly TelemetryPoint[];
 }
 
 export interface MonitoringAggregate {
@@ -78,15 +114,17 @@ export interface MonitoringEvent {
 
 export interface MonitoringData {
   readonly windowEnd: number;
+  readonly os?: 'linux' | 'windows';
   readonly policy: MonitoringPolicy;
   readonly live: MonitoringLive | null;
   readonly historical: readonly MonitoringBucket[];
+  readonly telemetryHistory?: TelemetryHistory;
   readonly events: readonly MonitoringEvent[];
 }
 
-export function useMonitoring(serverId: string, days: MonitoringDays = 1) {
+export function useMonitoring(serverId: string, days: MonitoringDays = 1, telemetry?: string) {
   const scope = `${hostAgentPath(serverId)}/monitoring`;
-  const path = `${scope}?days=${days}`;
+  const path = `${scope}?days=${days}${telemetry ? `&telemetry=${encodeURIComponent(telemetry)}` : ''}`;
   const read = useListData<WithData<MonitoringData>>(path, {
     scopes: [scope],
     merge: (current, change) => {

@@ -132,6 +132,33 @@ const appRoutes: AppClientRouteContribution = defineAppRoutes([
         componentLoader: () => import('./pages/host-agents/monitoring-page.js'),
       },
       {
+        name: 'agentChecks', path: '/agents/checks', auth: 'required', authz: agentPage,
+        navigation: { title: 'agentChecks.title', icon: Globe },
+        componentLoader: () => import('./pages/agent-checks/index.js'),
+        children: [
+          {
+            name: 'agentCheckNew', path: 'new',
+            presentation: { kind: 'dialog', title: 'agentChecks.new' },
+            componentLoader: () => import('./pages/agent-checks/form.js'),
+          },
+          {
+            name: 'agentCheckEdit', path: ':checkId/edit',
+            presentation: { kind: 'dialog', title: 'agentChecks.edit' },
+            componentLoader: () => import('./pages/agent-checks/form.js'),
+          },
+          {
+            name: 'agentCheckDetail', path: ':checkId',
+            presentation: { kind: 'drawer', title: 'agentChecks.details' },
+            componentLoader: () => import('./pages/agent-checks/detail.js'),
+          },
+        ],
+      },
+      {
+        name: 'agentDocker', path: '/agents/docker', auth: 'required', authz: agentPage,
+        navigation: { title: 'agentDocker.title', icon: Container },
+        componentLoader: () => import('./pages/agent-docker/index.js'),
+      },
+      {
         name: 'agentOperations', path: '/agents/operations', auth: 'required', authz: agentPage,
         navigation: { title: 'hostAgents.workspace.operations', icon: ClipboardList },
         componentLoader: () => import('./pages/host-agents/operations.js'),

@@ -156,6 +156,7 @@ const hostAgents = {
     revokeTitle: 'Revoke this Agent’s access?',
     revokeHint: 'The current Agent can no longer report, and any outstanding invitation stops working. This does not stop the service on the host.',
   },
+  inventoryReportedAt: 'Last server inventory report',
   config: {
     title: 'Heartbeat configuration',
     originalRevision: 'Original configuration revision',
@@ -238,7 +239,7 @@ const hostAgents = {
   },
   actions: {
     bind: { title: 'Bind or revoke', description: 'Issue invitations or revoke Agent access on permitted servers.' },
-    configure: { title: 'Configure', description: 'Manage heartbeat intervals and monitoring policies on permitted servers.' },
+    configure: { title: 'Configure', description: 'Manage heartbeat intervals, monitoring policies, and independent checks on permitted servers.' },
     update: { title: 'Manage updates', description: 'Assign a stable update target or pause automatic updates on permitted servers.' },
     history: { title: 'View activity', description: 'Review Agent binding, configuration, and update events on permitted servers.' },
   },

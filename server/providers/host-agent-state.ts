@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { ApiError } from '@nocobase/app-server/router';
 import type { DatabaseConnection, RepositoryRecord } from '@nocobase/db';
+import type { InventoryProfile } from './host-agent-inventory.js';
 import { bindingCollection, type DeviceResult, type UpdateStatus } from './host-agent-lifecycles.js';
 
 export const targetCollection = 'infraHostAgentTargets';
@@ -57,6 +58,7 @@ export type Binding = RepositoryRecord & {
   resourceRootDiskPercent: number | null;
   resourceReportedAt: string | null;
   resourceExpiresAt: string | null;
+  inventoryProfileReportedAt: string | null;
 };
 
 export type Update = RepositoryRecord & {
@@ -78,6 +80,7 @@ export type Heartbeat = {
   build: 'standard' | 'compat';
   appliedRevision: number;
   intervalSeconds: number;
+  inventoryProfile?: InventoryProfile;
   resourceSnapshot?: {
     cpuPercent: number | null;
     memoryPercent: number | null;

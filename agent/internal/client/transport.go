@@ -28,6 +28,7 @@ type Policy struct {
 
 	// 旧服务端不声明此能力，客户端继续发送原有心跳。
 	AcceptsResourceSnapshot bool              `json:"acceptsResourceSnapshot"`
+	AcceptsInventoryProfile bool              `json:"acceptsInventoryProfile"`
 	Monitoring              *MonitoringPolicy `json:"-"`
 }
 
@@ -39,6 +40,7 @@ type Heartbeat struct {
 	AppliedRevision  int               `json:"appliedRevision"`
 	IntervalSeconds  int               `json:"intervalSeconds"`
 	ResourceSnapshot *ResourceSnapshot `json:"resourceSnapshot,omitempty"`
+	InventoryProfile *InventoryProfile `json:"inventoryProfile,omitempty"`
 }
 
 // ResourceSnapshot 中的 nil 表示单项暂不可用，与真实的 0% 区分。

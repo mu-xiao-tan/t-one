@@ -88,6 +88,54 @@ func TestMonitoringHistorySurvivesRestartUntilAcknowledged(t *testing.T) {
 	}
 }
 
+func TestExtendedHistorySurvivesOfflineRestartWithoutUsingLegacyFiles(t *testing.T) {
+	state, key := t.TempDir(), [32]byte{1}
+	now := time.Unix(1_800_000_000, 0)
+	spool, err := openMonitoringSpool(state, key, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := spool.recording(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := spool.recordingTelemetry(true); err != nil {
+		t.Fatal(err)
+	}
+	for i := range client.MonitoringBatchSize {
+		if err := spool.append(client.MonitoringSample{At: now.Add(time.Duration(i) * time.Minute).UnixMilli(),
+			Telemetry: &client.HostTelemetry{Load: &client.HostLoad{One: float64(i), Five: 2, Fifteen: 3},
+				Interfaces: []client.HostInterface{{HostDimension: client.HostDimension{ID: "0123456789abcdef", Name: "eth0"}, RXBytesPerSecond: new(1024.0)}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(spool.path(monitoringStaging)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("扩展采样不应进入旧 Agent 的缓冲文件：%v", err)
+	}
+	if err := spool.lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	spool, err = openMonitoringSpool(state, key, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spool.lock.Close()
+	if !spool.wasRecording() || !spool.wasRecordingTelemetry() {
+		t.Fatal("离线重启时丢失已协商的采样能力")
+	}
+	pending, err := spool.pending(now.Add(30 * time.Minute))
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("重启后应有一个扩展批次：%v %v", pending, err)
+	}
+	if err := spool.send(pending[0], func(report client.MonitoringReport) error {
+		if len(report.Samples) != 30 || report.Samples[29].Telemetry.Load.One != 29 || *report.Samples[0].Telemetry.Interfaces[0].RXBytesPerSecond != 1024 {
+			t.Fatalf("扩展读数未完整重放：%+v", report)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMonitoringHistoryDropsOnlyExpiredOrOverLimitBatches(t *testing.T) {
 	spool, err := openMonitoringSpool(t.TempDir(), [32]byte{1}, true)
 	if err != nil {
@@ -103,7 +151,7 @@ func TestMonitoringHistoryDropsOnlyExpiredOrOverLimitBatches(t *testing.T) {
 		if err := spool.append(client.MonitoringSample{At: at.UnixMilli()}); err != nil {
 			t.Fatal(err)
 		}
-		batch, err := spool.seal([]client.MonitoringSample{{At: at.UnixMilli()}})
+		batch, err := spool.seal(monitoringStaging, []client.MonitoringSample{{At: at.UnixMilli()}})
 		if err != nil {
 			t.Fatal(err)
 		}

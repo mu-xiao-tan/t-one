@@ -15,6 +15,7 @@ import { assertNoActiveHostAgents } from './host-agent-state.js';
 import {
   assigneeCollection, assigneeResource, inventoryOperations, inventoryResourceId, type InventoryAction,
 } from './inventory-permissions.js';
+import { agentInventoryFields } from './host-agent-inventory.js';
 import type { InventoryFilters } from '../routes/inventory-filter-query.js';
 import {
   denied, expiryChanged, invalidField, inventoryDatabaseError, inventoryIdPattern, inventoryValues, maxBatchIds,
@@ -617,8 +618,13 @@ export default class InventoryService {
     const node = policy[operation];
     const read = view.read;
     if (!node || !read || !allowedColumn(read, 'id')) throw denied();
-    const allowed = fields.filter(({ key, target }) => {
+    const allowed = fields.filter(({ key, target, agentManaged }) => {
       if (action === 'batchEdit' && key === titleField) return false;
+      if (agentManaged) return false;
+      if (kind === 'servers' && key === 'agentInventorySync' && (
+        action === 'batchEdit' || action === 'import' ||
+        !agentInventoryFields.every((field) => allowedColumn(node, field) && allowedColumn(read, field))
+      )) return false;
       if (!target) return allowedColumn(node, key) && allowedColumn(read, key);
       return targets.has(key) && (node === true || Boolean(node.relations && node.relations[key])) &&
         (read === true || Boolean(read.relations && read.relations[key]));

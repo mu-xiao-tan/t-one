@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isUniqueConstraintViolation, type DatabaseConnection, type DatabaseManager } from '@nocobase/db';
 import { createRepositoryLifecycleStore, lifecycleDescriptionView, LifecycleRuntime, type LifecycleActor } from '@nocobase/lifecycle';
 import { bindingCollection, bindingLifecycle, updateCollection, updateLifecycle } from './host-agent-lifecycles.js';
+import { applyAgentInventory } from './host-agent-inventory.js';
 import type { MonitoringBatch, MonitoringInput } from '../routes/host-agent-monitoring-schemas.js';
 import { recordMonitoringHeartbeat } from './host-agent-monitor-alerts.js';
 import { monitoringPolicyFor, readMonitoring, setMonitoringPolicy, storeMonitoring } from './host-agent-monitoring.js';
@@ -14,6 +15,7 @@ import {
 const bindingFields = ['id', 'serverId', 'inviteExpiresAt', 'status', 'lifecycleVersion', 'lastSeen', 'version', 'os', 'arch', 'build', 'appliedRevision', 'effectiveIntervalSeconds'] as const;
 const bindingDetailFields = [
   ...bindingFields, 'resourceCpuPercent', 'resourceMemoryPercent', 'resourceRootDiskPercent', 'resourceReportedAt', 'resourceExpiresAt',
+  'inventoryProfileReportedAt',
 ] as const;
 const summaryFields = ['target.serverId', 'binding.status', 'binding.version', 'binding.lastSeen', 'binding.effectiveIntervalSeconds'] as const;
 
@@ -91,6 +93,14 @@ export default class HostAgents {
     return { binding, target, credentialDigest };
   }
 
+  withDevice<T>(credential: string, run: (tx: DatabaseConnection, device: { serverId: string; bindingId: string; os: Binding['os'] }) => Promise<T>, options: { write?: boolean } = {}) {
+    return this.db.transaction(async (tx) => {
+      const { binding, target } = await this.authenticate(tx, credential);
+      if (options.write !== false) await this.claim(tx, target);
+      return run(tx, { serverId: target.serverId, bindingId: binding.id, os: binding.os });
+    });
+  }
+
   async summaries(serverIds: readonly string[]): Promise<Record<string, Summary>> {
     if (!serverIds.length) return {};
     // Caller supplies only authorized server ids. This projection never selects a digest.
@@ -122,6 +132,7 @@ export default class HostAgents {
       serverId, ...summary, os: binding?.os ?? null, arch: binding?.arch ?? null, build: binding?.build ?? null,
       ...(binding?.status === 'active' && binding.os !== null && { monitoringSupported: true as const }),
       inviteExpiresAt: binding?.status === 'invited' && Date.parse(binding.inviteExpiresAt) > now ? binding.inviteExpiresAt : null,
+      inventoryProfileReportedAt: binding?.status === 'active' ? binding.inventoryProfileReportedAt : null,
       resourceSnapshot: binding?.status === 'active' && binding.resourceReportedAt && binding.resourceExpiresAt ? {
         cpuPercent: binding.resourceCpuPercent, memoryPercent: binding.resourceMemoryPercent, rootDiskPercent: binding.resourceRootDiskPercent,
         reportedAt: binding.resourceReportedAt, stale: now >= Date.parse(binding.resourceExpiresAt),
@@ -179,6 +190,7 @@ export default class HostAgents {
     await bindings(tx).updateOne({ filter: { id: binding.id }, values: {
       activeServerId: null, inviteDigest: null, credentialDigest: null,
       resourceCpuPercent: null, resourceMemoryPercent: null, resourceRootDiskPercent: null, resourceReportedAt: null, resourceExpiresAt: null,
+      inventoryProfileReportedAt: null,
     } });
     const update = await updateFor(tx, target.updateId);
     if (update?.enabled) await this.pause(tx, update, actor);
@@ -246,7 +258,7 @@ export default class HostAgents {
         target.intervalSeconds !== null && heartbeat.intervalSeconds !== target.intervalSeconds)) {
         throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_INVALID_ACK', 'The reported configuration revision or interval is not valid for this device.');
       }
-      const { version, os, arch, build, appliedRevision, intervalSeconds, resourceSnapshot } = heartbeat;
+      const { version, os, arch, build, appliedRevision, intervalSeconds, resourceSnapshot, inventoryProfile } = heartbeat;
       // 旧修订的心跳可以确认，但不能覆盖已接受的状态。未上报指标的心跳不延长样本有效期。
       const { updatedCount } = await tx.query.updateTable(bindingCollection).set({
         lastSeen, version, os, arch, build, appliedRevision, effectiveIntervalSeconds: intervalSeconds,
@@ -257,12 +269,14 @@ export default class HostAgents {
           resourceReportedAt: lastSeen,
           resourceExpiresAt: new Date(receivedAt + 3_000 * intervalSeconds).toISOString(),
         }),
+        ...(inventoryProfile && { inventoryProfileReportedAt: lastSeen }),
       })
         .where('id', '=', binding.id).where('credentialDigest', '=', credentialDigest).where('status', '=', 'active')
         .where((eb) => eb.or([eb('lastSeen', 'is', null), eb('lastSeen', '<=', lastSeen)]))
         .where((eb) => eb.or([eb('appliedRevision', 'is', null), eb('appliedRevision', '<=', appliedRevision)]))
         .execute();
       if (!updatedCount && !(await bindings(tx).exists({ filter: { id: binding.id, credentialDigest, status: 'active' } }))) throw invalidCredential();
+      if (updatedCount && inventoryProfile) await applyAgentInventory(tx, target.serverId, inventoryProfile, lastSeen);
       if (updatedCount) await recordMonitoringHeartbeat(tx, {
         serverId: target.serverId, bindingId: binding.id, receivedAt,
         previousLastSeen: binding.lastSeen, previousIntervalSeconds: binding.effectiveIntervalSeconds,
@@ -270,6 +284,7 @@ export default class HostAgents {
       return {
         revision: target.revision, intervalSeconds: target.intervalSeconds, update: await this.offer(tx, target, binding.id),
         acceptsResourceSnapshot: true,
+        acceptsInventoryProfile: true,
         monitoring: await monitoringPolicyFor(tx, target.serverId),
       };
     });
@@ -285,11 +300,11 @@ export default class HostAgents {
     });
   }
 
-  async monitoring(serverId: string, days: number) {
+  async monitoring(serverId: string, days: number, telemetry?: string) {
     return this.db.transaction(async (tx) => {
       const target = await targetFor(tx, serverId);
       const binding = await bindingFor(tx, target?.bindingId);
-      return readMonitoring(tx, serverId, binding, days, Date.now());
+      return readMonitoring(tx, serverId, binding, days, Date.now(), telemetry);
     });
   }
 

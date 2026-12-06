@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/mu-xiao-tan/t-one/agent/internal/client"
@@ -68,9 +69,18 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 		setMonitoring, stopMonitoring = app.startMonitoring(ctx, id, identityKey)
 		defer stopMonitoring()
 	}
+	if managed {
+		workers, stopWorkers := context.WithCancel(ctx)
+		var group sync.WaitGroup
+		group.Go(func() { app.runAgentChecks(workers, id) })
+		group.Go(func() { app.runAgentDocker(workers, id) })
+		defer func() { stopWorkers(); group.Wait() }()
+	}
 	backoff := time.Duration(0)
 	var sampler resourceSampler
 	acceptsSnapshot := false
+	acceptsInventoryProfile := false
+	var nextInventoryProfile time.Time
 	for ctx.Err() == nil {
 		value, err := app.paths.loadLocal()
 		if err == nil {
@@ -84,6 +94,9 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 			AppliedRevision: state.Revision, IntervalSeconds: state.IntervalSeconds,
 		}
 		beat.ResourceSnapshot = sampler.sample(acceptsSnapshot)
+		if acceptsInventoryProfile && !time.Now().Before(nextInventoryProfile) {
+			beat.InventoryProfile = collectInventoryProfile()
+		}
 		response, err := app.transport.Heartbeat(ctx, id.Server, id.Credential, beat)
 		if setMonitoring != nil {
 			var rejected *client.HTTPError
@@ -107,6 +120,12 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 		}
 		// 连接故障或服务端回滚后，先恢复兼容心跳，再重新确认采集能力。
 		acceptsSnapshot = err == nil && response.AcceptsResourceSnapshot
+		acceptsInventoryProfile = err == nil && response.AcceptsInventoryProfile
+		if !acceptsInventoryProfile {
+			nextInventoryProfile = time.Time{}
+		} else if beat.InventoryProfile != nil {
+			nextInventoryProfile = time.Now().Add(5 * time.Minute)
+		}
 		if err != nil && ctx.Err() == nil {
 			if backoff == 0 {
 				backoff = 5 * time.Second

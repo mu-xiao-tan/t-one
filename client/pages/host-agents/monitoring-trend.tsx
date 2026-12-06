@@ -1,7 +1,7 @@
 import { useLocale, useTranslation } from '@nocobase/i18n/client';
 import { useId, useMemo, useState } from 'react';
 import { Button } from '#components/ui/button';
-import { monitoringMetricKeys, monitoringMetrics, type MonitoringBucket, type MonitoringDays, type MonitoringMetric } from './monitoring-model.js';
+import { monitoringMetricKeys, monitoringMetrics, type MonitoringAggregate, type MonitoringBucket, type MonitoringDays, type MonitoringMetric } from './monitoring-model.js';
 import { AgentStamp } from './status.js';
 
 const strokes = [
@@ -13,11 +13,35 @@ const strokes = [
 const plot = { width: 800, height: 120, pad: 4 };
 const dayMs = 86_400_000;
 
-export function MonitoringTrend({ historical, days, windowEnd, metric }: {
+export function MonitoringTrend({ historical, days, windowEnd, metric, windows = false }: {
   readonly historical: readonly MonitoringBucket[];
   readonly days: MonitoringDays;
   readonly windowEnd: number;
   readonly metric?: MonitoringMetric;
+  readonly windows?: boolean;
+}) {
+  const { t } = useTranslation();
+  const { locale } = useLocale();
+  const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
+  const keys = metric ? [metric] : monitoringMetricKeys;
+  const points = useMemo(() => historical.map((bucket) => ({ ...bucket, metrics: monitoringMetricKeys.map((key) => bucket[key]) })), [historical]);
+  return <TelemetryLineChart points={points} days={days} windowEnd={windowEnd} maximum={100}
+    series={keys.map((key) => ({ index: monitoringMetricKeys.indexOf(key), label: t(windows && key === 'cpu' ? 'agentTelemetry.windowsCpu' : monitoringMetrics[key]) }))}
+    label={t('hostAgents.monitoring.chartTitle')} empty={t('hostAgents.monitoring.historyEmpty')} format={(value) => percent.format(value / 100)} />;
+}
+
+type ChartPoint = { readonly at: number; readonly spanSeconds: number; readonly metrics: readonly (MonitoringAggregate | null)[] };
+
+export function TelemetryLineChart({ points, days, windowEnd, series: displayed, maximum, label, empty, format, hint }: {
+  readonly points: readonly ChartPoint[];
+  readonly days: MonitoringDays;
+  readonly windowEnd: number;
+  readonly series: readonly { readonly index: number; readonly label: string }[];
+  readonly maximum: number;
+  readonly label: string;
+  readonly empty: string;
+  readonly hint?: string;
+  readonly format: (value: number) => string;
 }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
@@ -26,55 +50,53 @@ export function MonitoringTrend({ historical, days, windowEnd, metric }: {
   const [selectedAt, setSelectedAt] = useState<number>();
   const start = windowEnd - days * dayMs;
   const { buckets, series } = useMemo(() => {
-    const keys = metric ? [metric] : monitoringMetricKeys;
-    const buckets = historical.filter((bucket) => keys.some((key) => bucket[key] !== null));
-    const series = keys.map((key) => {
+    const buckets = points.filter((bucket) => displayed.some(({ index }) => bucket.metrics[index] != null));
+    const series = displayed.map(({ index, label }) => {
       let path = '';
       let previousEnd: number | undefined;
       for (const bucket of buckets) {
-        const metric = bucket[key];
+        const metric = bucket.metrics[index];
         if (!metric) {
           previousEnd = undefined;
           continue;
         }
-        const point = `${timeX(bucket.at, start, windowEnd).toFixed(2)} ${percentY(metric.avg).toFixed(2)}`;
+        const point = `${timeX(bucket.at, start, windowEnd).toFixed(2)} ${axisY(metric.avg, maximum).toFixed(2)}`;
         // A zero-length segment with a round cap makes single samples visible without bridging gaps.
         path += previousEnd === bucket.at ? `L${point}` : `M${point}h0`;
         previousEnd = bucket.at + bucket.spanSeconds * 1_000;
       }
-      return { key, path, stroke: strokes[monitoringMetricKeys.indexOf(key)] };
+      return { index, label, path, stroke: strokes[index % strokes.length] };
     });
     return { buckets, series };
-  }, [historical, metric, start, windowEnd]);
+  }, [points, displayed, maximum, start, windowEnd]);
   const selection = buckets.findIndex((bucket) => bucket.at === selectedAt);
   const index = selection === -1 ? buckets.length - 1 : selection;
   const bucket = buckets[index];
-  if (!bucket) return <p className='text-sm text-muted-foreground'>{t('hostAgents.monitoring.historyEmpty')}</p>;
+  if (!bucket) return <p className='text-sm text-muted-foreground'>{empty}</p>;
   const selectedX = timeX(bucket.at, start, windowEnd);
   const selectedTime = new Date(bucket.at).toISOString();
   const sampleDate = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
   const axisDate = new Intl.DateTimeFormat(locale, days === 1
     ? { month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric' }
     : { month: 'short', day: 'numeric' });
-  const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
 
   return (
     <figure className='flex min-w-0 flex-col gap-3 rounded-md border p-3'>
       <figcaption className='flex flex-col gap-1'>
-        <span id={titleId} className='text-sm font-medium'>{t('hostAgents.monitoring.chartTitle')}</span>
-        <span id={descriptionId} className='text-sm text-muted-foreground'>{t('hostAgents.monitoring.chartHint')}</span>
+        <span id={titleId} className='text-sm font-medium'>{label}</span>
+        <span id={descriptionId} className='text-sm text-muted-foreground'>{hint ?? t('hostAgents.monitoring.chartHint')}</span>
       </figcaption>
       <div className='grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1'>
         <div aria-hidden='true' className='flex flex-col justify-between text-right text-sm tabular-nums text-muted-foreground'>
-          {[1, 0.5, 0].map((value) => <span key={value}>{percent.format(value)}</span>)}
+          {[maximum, maximum / 2, 0].map((value) => <span key={value}>{format(value)}</span>)}
         </div>
         <svg role='img' aria-labelledby={titleId} aria-describedby={descriptionId} viewBox={`0 0 ${plot.width} ${plot.height}`} preserveAspectRatio='none' className='block h-32 w-full'>
-          {[0, 50, 100].map((value) => (
-            <line key={value} x1={0} x2={plot.width} y1={percentY(value)} y2={percentY(value)} className='stroke-border' vectorEffect='non-scaling-stroke' />
+          {[0, maximum / 2, maximum].map((value) => (
+            <line key={value} x1={0} x2={plot.width} y1={axisY(value, maximum)} y2={axisY(value, maximum)} className='stroke-border' vectorEffect='non-scaling-stroke' />
           ))}
           <line x1={selectedX} x2={selectedX} y1={0} y2={plot.height} className='stroke-muted-foreground/60' vectorEffect='non-scaling-stroke' />
-          {series.map(({ key, path, stroke }) => (
-            <path key={key} d={path} fill='none' stroke={stroke.color} strokeDasharray={stroke.dash} strokeWidth={2} strokeLinecap='round' vectorEffect='non-scaling-stroke' />
+          {series.map(({ index, path, stroke }) => (
+            <path key={index} d={path} fill='none' stroke={stroke.color} strokeDasharray={stroke.dash} strokeWidth={2} strokeLinecap='round' vectorEffect='non-scaling-stroke' />
           ))}
         </svg>
         <div className='col-start-2 flex flex-wrap justify-between gap-x-4 text-sm text-muted-foreground'>
@@ -94,19 +116,19 @@ export function MonitoringTrend({ historical, days, windowEnd, metric }: {
       <div aria-live='polite' className='flex flex-col gap-2 text-sm'>
         <p className='font-medium'><AgentStamp value={selectedTime} /></p>
         <dl className='grid gap-2 md:grid-cols-3'>
-          {series.map(({ key, stroke }) => {
-            const metric = bucket[key];
+          {series.map(({ index, label, stroke }) => {
+            const metric = bucket.metrics[index];
             return (
-              <div key={key} className='min-w-0'>
+              <div key={index} className='min-w-0'>
                 <dt className='flex items-center gap-2'>
                   <svg aria-hidden='true' width='20' height='8' className='shrink-0'><line x1='1' x2='19' y1='4' y2='4' stroke={stroke.color} strokeDasharray={stroke.dash} strokeWidth={2} /></svg>
-                  {t(monitoringMetrics[key])}
+                  {label}
                 </dt>
                 <dd className='wrap-anywhere text-muted-foreground tabular-nums'>
                   {metric ? t('hostAgents.monitoring.aggregate', {
-                    avg: percent.format(metric.avg / 100),
-                    min: percent.format(metric.min / 100),
-                    max: percent.format(metric.max / 100),
+                    avg: format(metric.avg),
+                    min: format(metric.min),
+                    max: format(metric.max),
                   }) : t('hostAgents.monitoring.unknown')}
                 </dd>
               </div>
@@ -122,6 +144,6 @@ function timeX(at: number, start: number, end: number) {
   return plot.pad + Math.max(0, Math.min(1, (at - start) / (end - start))) * (plot.width - 2 * plot.pad);
 }
 
-function percentY(value: number) {
-  return plot.height - plot.pad - (value / 100) * (plot.height - 2 * plot.pad);
+function axisY(value: number, maximum: number) {
+  return plot.height - plot.pad - (value / maximum) * (plot.height - 2 * plot.pad);
 }

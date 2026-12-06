@@ -99,13 +99,15 @@ async function renderAgent({ initial, route = '/detail', serverAccess = true, si
 }
 
 it('shows the last known heartbeat without implying a server outage or enabling writes for a viewer', async () => {
-  await renderAgent({ initial: state({ update: { id: 'op', version: '1.1.0', status: 'unknown', updatedAt: lastSeen, enabled: true } }) });
+  const lastProfile = '2026-12-02T11:57:00.000Z';
+  await renderAgent({ initial: state({ inventoryProfileReportedAt: lastProfile, update: { id: 'op', version: '1.1.0', status: 'unknown', updatedAt: lastSeen, enabled: true } }) });
   const panel = within(await screen.findByRole('region', { name: 'Host Agent' }));
   expect(panel.getByText('Heartbeat lost')).toBeVisible();
   expect(panel.getByText('Heartbeats have stopped. This does not mean the server is down.')).toBeVisible();
   expect(panel.getByText('1.0.0')).toBeVisible();
   expect(panel.getByText('Result unknown')).toBeVisible();
   expect(panel.getByText('Last heartbeat received').nextElementSibling?.firstElementChild).toHaveAttribute('datetime', lastSeen);
+  expect(panel.getByText('Last server inventory report').nextElementSibling?.firstElementChild).toHaveAttribute('datetime', lastProfile);
   expect(panel.queryByRole('button', { name: 'Revoke access' })).toBeNull();
   expect(panel.queryByRole('link', { name: 'Manage this Agent' })).toBeNull();
 });
@@ -360,8 +362,46 @@ it('reads scoped monitoring history, selects samples across a gap, and distingui
   await user.click(await screen.findByRole('option', { name: 'Last 30 days' }));
   expect(await monitoring.findByText('No resource samples in this range.')).toBeVisible();
   expect(requests.filter((request) => request.includes(monitoringPath))).toEqual([
-    `GET /api${monitoringPath}?days=1`, `GET /api${monitoringPath}?days=7`, `GET /api${monitoringPath}?days=30`,
+    `GET /api${monitoringPath}?days=1&telemetry=catalog`, `GET /api${monitoringPath}?days=7&telemetry=catalog`, `GET /api${monitoringPath}?days=30&telemetry=catalog`,
   ]);
+});
+
+it('separates latest interface traffic, cumulative bytes and link speed from its historical series', async () => {
+  const user = userEvent.setup();
+  const key = 'network:0123456789abcdef';
+  const ethernet = { id: '0123456789abcdef', name: 'Ethernet', rxBytes: 1024, txBytes: 0,
+    rxBytesPerSecond: 0, txBytesPerSecond: null, rxLinkBitsPerSecond: 1_000_000_000, txLinkBitsPerSecond: null };
+  const fresh = { at: monitorEnd, receivedAt: monitorEnd, stale: false, revision: 3, resources: { cpuPercent: 20, memoryPercent: null, rootDiskPercent: null },
+    processes: { complete: true, cpu: [], memory: [], tracked: [] }, probes: [], telemetry: { load: null, interfaces: [ethernet], volumes: [], diskIo: [] } };
+  const data = { os: 'windows', windowEnd: monitorEnd, policy: monitorPolicy, live: fresh, historical: [], events: [] } satisfies MonitoringData;
+  const requests = await renderAgent({
+    initial: state({ os: 'windows', state: 'online', monitoringSupported: true }),
+    respond: (request) => {
+      const url = new URL(request.url);
+      if (!url.pathname.endsWith(monitoringPath)) return;
+      const selection = url.searchParams.get('telemetry');
+      const choices = selection === 'catalog' ? [{ key, name: 'Ethernet' }, { key: 'disk:0123456789abcdef', name: 'Disk 0' }] : [];
+      const points = selection === key ? [{ at: monitorEnd - 60_000, spanSeconds: 60, metrics: [
+        { avg: 1024, min: 1024, max: 1024, count: 1 }, null, null, null, null, null,
+      ] }] : [];
+      return Response.json({ data: { ...data, telemetryHistory: { choices, points } } });
+    },
+  });
+  const latest = within(await screen.findByRole('region', { name: 'Latest monitoring report' }));
+  expect(latest.getByText('Windows CPU utilization').nextElementSibling).toHaveTextContent('20%');
+  expect(latest.getByText('Measured receive rate').nextElementSibling).toHaveTextContent('0 B/s');
+  expect(latest.getByText('Measured send rate').nextElementSibling).toHaveTextContent('Unknown');
+  expect(latest.getByText('Received since counter start').nextElementSibling).toHaveTextContent('1 KiB');
+  expect(latest.getByText('Reported receive link speed').nextElementSibling).toHaveTextContent('1 Gbit/s');
+  expect(latest.getByText(/Linux load averages do not apply to Windows/u)).toBeVisible();
+  const trends = within(screen.getByRole('region', { name: 'Host telemetry trends' }));
+  const graph = await trends.findByRole('img', { name: 'Interface: Ethernet' });
+  expect(within(graph.closest('figure')!).getByText('Avg 1 KiB/s · Min 1 KiB/s · Max 1 KiB/s')).toBeVisible();
+  await user.click(trends.getByRole('combobox', { name: 'Metric source' }));
+  await user.click(await screen.findByRole('option', { name: 'Disk: Disk 0' }));
+  expect(await trends.findByText('No readings for this metric source in the selected period.')).toBeVisible();
+  expect(trends.queryByRole('img', { name: 'Interface: Ethernet' })).not.toBeInTheDocument();
+  expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=disk%3A0123456789abcdef`);
 });
 
 it('saves a scoped policy without fabricating an Agent acknowledgement', async () => {

@@ -11,6 +11,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
+import { agentDockerToken } from '../providers/agent-docker.js';
 import { HostAgentAccess, hostAgentsToken, type HostAgentAction } from '../providers/host-agent-permissions.js';
 import { agentError, credentialPattern, invalidCredential } from '../providers/host-agent-state.js';
 import InventoryService from '../providers/inventory.js';
@@ -22,7 +23,8 @@ import {
   serverParams, summaryQuery, summaryResponse, waveInput, waveResponse,
 } from './host-agent-schemas.js';
 
-type RouteEnv = AuthEnv & AuthorizationEnv & { Variables: { hostAgentCredential: string } };
+export type HostAgentRouteEnv = AuthEnv & AuthorizationEnv & { Variables: { hostAgentCredential: string } };
+type RouteEnv = HostAgentRouteEnv;
 const ok = z.object({ ok: z.literal(true) });
 const tags = ['HostAgents'];
 const recordErrors = { ...apiErrorResponses, '404': apiErrorResponse(404) };
@@ -35,8 +37,11 @@ const noStore = createMiddleware<RouteEnv>(async (c, next) => {
 const smallBody = bodyLimit({ maxSize: 4_096, onError: (c) => apiErrorHandler(
   new ApiError({ status: 'INVALID_ARGUMENT', httpStatus: 413, reason: 'BODY_TOO_LARGE', domain: 'hostAgents', message: 'The host Agent body exceeds 4096 bytes.' }), c,
 ) });
-const monitoringBody = bodyLimit({ maxSize: 16_384, onError: (c) => apiErrorHandler(
-  new ApiError({ status: 'INVALID_ARGUMENT', httpStatus: 413, reason: 'BODY_TOO_LARGE', domain: 'hostAgents', message: 'The monitoring report exceeds 16384 bytes.' }), c,
+const monitoringReportBody = bodyLimit({ maxSize: 524_288, onError: (c) => apiErrorHandler(
+  new ApiError({ status: 'INVALID_ARGUMENT', httpStatus: 413, reason: 'BODY_TOO_LARGE', domain: 'hostAgents', message: 'The monitoring report exceeds 524288 bytes.' }), c,
+) });
+const agentReportBody = bodyLimit({ maxSize: 16_384, onError: (c) => apiErrorHandler(
+  new ApiError({ status: 'INVALID_ARGUMENT', httpStatus: 413, reason: 'BODY_TOO_LARGE', domain: 'hostAgents', message: 'The host Agent payload exceeds 16384 bytes.' }), c,
 ) });
 const deviceTimeout = createMiddleware<RouteEnv>(async (_c, next) => {
   const timer = new AbortController();
@@ -56,6 +61,8 @@ const bearer = createMiddleware<RouteEnv>(async (c, next) => {
   await next();
 });
 
+export const hostAgentDevice = [noStore, deviceTimeout, bearer, agentReportBody] as const;
+
 export default defineApiRoutes((app: Application) => {
   const auth = app.container.resolve(authenticationToken);
   const authz = app.container.resolve(authorizationToken);
@@ -71,7 +78,7 @@ export default defineApiRoutes((app: Application) => {
     tags, operationId: 'enrollHostAgent', summary: 'Enroll a Linux host Agent', description: 'Authenticates using a one-time invitation. No session is accepted as a device credential.',
     security: [], responses: { '200': dataResponse(z.object({ credential: z.string() })), ...deviceErrors },
   }), apiValidator('json', inviteInput), async (c) => c.json({ data: await service.enroll(c.req.valid('json').token) }));
-  router.post('/hostAgents/v1/heartbeat', ...device, describeRoute({
+  router.post('/hostAgents/v1/heartbeat', ...hostAgentDevice, describeRoute({
     tags, operationId: 'acceptHostAgentHeartbeat', summary: 'Accept the latest host Agent heartbeat', description: 'Requires the host Agent Bearer credential.',
     security: [], responses: { '200': dataResponse(heartbeatResponse), '400': apiErrorResponse(400), ...deviceErrors },
   }), apiValidator('json', heartbeatInput), async (c) => c.json({ data: await service.heartbeat(c.var.hostAgentCredential, c.req.valid('json')) }));
@@ -86,7 +93,7 @@ export default defineApiRoutes((app: Application) => {
     await service.result(c.var.hostAgentCredential, c.req.valid('json'));
     return c.json({ data: { ok: true } });
   });
-  router.post('/hostAgents/v1/monitoring', noStore, deviceTimeout, bearer, monitoringBody, describeRoute({
+  router.post('/hostAgents/v1/monitoring', noStore, deviceTimeout, bearer, monitoringReportBody, describeRoute({
     tags, operationId: 'reportHostAgentMonitoring', summary: 'Persist a bound host Agent monitoring batch',
     description: 'Requires a device Bearer credential. Exact batch replays are acknowledged after commit without writing or refreshing heartbeat.',
     security: [], responses: { '200': dataResponse(ok), '400': apiErrorResponse(400), '409': apiErrorResponse(409), ...deviceErrors },
@@ -229,10 +236,11 @@ export default defineApiRoutes((app: Application) => {
     tags, operationId: 'getHostAgentMonitoring', summary: 'Read authorized monitoring for a server',
     responses: { '200': dataResponse(monitoringResponse), ...recordErrors },
   }), apiValidator('param', serverParams), apiValidator('query', monitoringQuery), async (c) => {
-    const data = await service.monitoring(c.req.valid('param').serverId, Number(c.req.valid('query').days));
+    const { days, telemetry } = c.req.valid('query');
+    const data = await service.monitoring(c.req.valid('param').serverId, Number(days), telemetry);
     return c.json({ data });
   });
-  router.put('/hostAgents/:serverId/monitoring', ...browser, requireAccess('configure'), monitoringBody, describeRoute({
+  router.put('/hostAgents/:serverId/monitoring', ...browser, requireAccess('configure'), agentReportBody, describeRoute({
     tags, operationId: 'configureHostAgentMonitoring', summary: 'Set scoped monitoring configuration for a host Agent',
     responses: { '200': dataResponse(monitoringPolicy), ...mutationErrors },
   }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', monitoringInput), async (c) => {
@@ -260,7 +268,7 @@ export default defineApiRoutes((app: Application) => {
   });
   router.get('/hostAgentWorkflows/definitions', ...browser, rootOnly, describeRoute({
     tags, operationId: 'listHostAgentWorkflowDefinitions', summary: 'List the host Agent workflow definitions', responses: { '200': dataResponse(z.array(definitionResponse)), ...apiErrorResponses },
-  }), (c) => c.json({ data: service.definitions() }));
+  }), (c) => c.json({ data: [...service.definitions(), app.container.resolve(agentDockerToken).definition()] }));
   router.get('/hostAgentWorkflows/executions', ...browser, rootOnly, describeRoute({
     tags, operationId: 'listHostAgentWorkflowExecutions', summary: 'List host Agent workflow executions', responses: { '200': listResponse(historyResponse, historyMeta), ...apiErrorResponses },
   }), apiValidator('query', historyQuery), async (c) => {

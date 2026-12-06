@@ -87,6 +87,7 @@ function AgentSnapshot({ agent }: { readonly agent: HostAgent }) {
         <AgentDatum label={t('hostAgents.state')}><AgentStateBadge state={agent.state} /></AgentDatum>
         <AgentDatum label={t('hostAgents.version')}>{agent.version ?? empty}</AgentDatum>
         <AgentDatum label={t('hostAgents.lastSeen')}><AgentStamp value={agent.lastSeen} /></AgentDatum>
+        {agent.inventoryProfileReportedAt ? <AgentDatum label={t('hostAgents.inventoryReportedAt')}><AgentStamp value={agent.inventoryProfileReportedAt} /></AgentDatum> : null}
         {platform ? <AgentDatum label={t('hostAgents.platform')}>{platform}</AgentDatum> : null}
         {agent.inviteExpiresAt ? <AgentDatum label={t('hostAgents.binding.inviteExpires')}><AgentStamp value={agent.inviteExpiresAt} /></AgentDatum> : null}
       </dl>

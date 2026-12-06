@@ -10,6 +10,7 @@ import { MonitoringLatest } from './monitoring-live.js';
 import { monitoringMetrics, useMonitoring, type MonitoringDays, type MonitoringEvent } from './monitoring-model.js';
 import { MonitoringTrend } from './monitoring-trend.js';
 import { AgentStamp } from './status.js';
+import { HostTelemetryTrends } from './telemetry-history.js';
 
 const ranges = [1, 7, 30] as const;
 
@@ -23,7 +24,7 @@ export function AgentMonitoring({ serverId, connection, heartbeatSnapshot, view 
   const headingId = useId();
   const rangeId = useId();
   const [days, setDays] = useState<MonitoringDays>(1);
-  const read = useMonitoring(serverId, days);
+  const read = useMonitoring(serverId, days, view === 'latest' ? undefined : 'catalog');
   const items = ranges.map((value) => ({ value, label: t('hostAgents.monitoring.days', { count: value }) }));
   const data = read.data;
   return (
@@ -46,8 +47,9 @@ export function AgentMonitoring({ serverId, connection, heartbeatSnapshot, view 
         <>
           {read.error ? <p className='text-sm text-muted-foreground'>{t('listFeedback.refreshFailed')}</p> : null}
           <RefreshIndicator pending={read.loading} identity={read.path} />
-          {view !== 'latest' ? <MonitoringTrend key={days} days={days} historical={data.historical} windowEnd={data.windowEnd} /> : null}
-          {view !== 'history' ? <MonitoringLatest live={data.live} policy={data.policy} connection={connection} refreshFailed={Boolean(read.error)} /> : null}
+          {view !== 'latest' ? <MonitoringTrend key={days} days={days} historical={data.historical} windowEnd={data.windowEnd} windows={data.os === 'windows'} /> : null}
+          {view !== 'latest' && data.telemetryHistory ? <HostTelemetryTrends serverId={serverId} days={days} choices={data.telemetryHistory.choices} /> : null}
+          {view !== 'history' ? <MonitoringLatest live={data.live} policy={data.policy} connection={connection} refreshFailed={Boolean(read.error)} windows={data.os === 'windows'} /> : null}
           {view !== 'latest' ? <MonitoringEvents events={data.events} /> : null}
         </>
       ) : null}

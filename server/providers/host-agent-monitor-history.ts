@@ -1,5 +1,6 @@
 import type { DatabaseConnection, DatabaseManager, RepositoryRecord } from '@nocobase/db';
 import { monitoringDay, monitoringMinute, type MonitoringSample } from '../routes/host-agent-monitoring-schemas.js';
+import { compactMonitoringTelemetry, storeMonitoringTelemetry } from './host-agent-telemetry-history.js';
 
 const samples = 'infraHostMonitorSamples';
 const rollups = 'infraHostMonitorRollups';
@@ -44,8 +45,9 @@ export async function storeMonitoringSamples(tx: DatabaseConnection, serverId: s
   if (!valid.length) return;
   const existing = new Set((await tx.query.selectFrom(samples).select('at').where('bindingId', '=', bindingId)
     .where('at', 'in', valid.map(({ at }) => at)).pluck<number | string>('at')).map(Number));
-  const rows = valid.filter(({ at }) => !existing.has(at)).map((sample) => ({ ...sample, bindingId, serverId }));
+  const rows = valid.filter(({ at }) => !existing.has(at)).map(({ telemetry: _telemetry, ...sample }) => ({ ...sample, bindingId, serverId }));
   if (rows.length) await tx.query.insertInto(samples).values(rows).execute();
+  await storeMonitoringTelemetry(tx, serverId, bindingId, valid);
 }
 
 export async function monitoringHistory(db: DatabaseConnection, serverId: string, bindingId: string | null, days: number, now: number) {
@@ -79,6 +81,7 @@ export async function compactMonitoring(db: DatabaseManager, now: number) {
   await conn.query.deleteFrom('infraHostMonitorEvents').where('at', '<', now - 30 * monitoringDay).execute();
   // 每次只迁移完整的单设备窗口，事务中同时写汇总和删原始数据。
   const cutoff = monitoringRawCutoff(now);
+  await compactMonitoringTelemetry(db, oldest, cutoff);
   for (let i = 0; i < 32; i++) {
     const consumed = await db.transaction(async (tx) => {
       const first = await tx.query.selectFrom(samples).select(['bindingId', 'at']).where('at', '<', cutoff)

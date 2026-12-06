@@ -12,6 +12,9 @@ const common: readonly InventoryOverlay[] = ['new', 'detail', 'detail-edit', 'ed
 export const pagePermissionTitles: PagePermissionTitles = {
   agentChartNew: 'hostAgents.workspace.addChart',
   agentChartEdit: 'hostAgents.workspace.editChart',
+  agentCheckNew: 'agentChecks.new',
+  agentCheckEdit: 'agentChecks.edit',
+  agentCheckDetail: 'agentChecks.details',
   'servers-detail-deployments-new': overlayTitle('deployments', 'new'),
   'servers-detail-dockers-new': overlayTitle('dockers', 'new'),
   ...Object.fromEntries(inventoryKinds.flatMap((kind) => {

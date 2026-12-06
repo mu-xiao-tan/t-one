@@ -156,6 +156,7 @@ const hostAgents: HostAgentsLocale = {
     revokeTitle: '撤销此 Agent 的接入？',
     revokeHint: '当前 Agent 将无法继续上报，未使用的邀请也会失效。此操作不会停止主机上的服务。',
   },
+  inventoryReportedAt: '最近服务器资料上报',
   config: {
     title: '心跳配置',
     originalRevision: '原请求的配置修订',
@@ -238,7 +239,7 @@ const hostAgents: HostAgentsLocale = {
   },
   actions: {
     bind: { title: '接入或撤销', description: '为可操作的服务器创建接入邀请或撤销 Agent 接入。' },
-    configure: { title: '配置', description: '管理有权操作的服务器的心跳间隔和监控策略。' },
+    configure: { title: '配置', description: '管理有权操作的服务器的心跳间隔、监控策略和独立检测。' },
     update: { title: '管理更新', description: '为可操作的服务器指定正式更新目标或暂停自动更新。' },
     history: { title: '查看操作记录', description: '查看可操作服务器的 Agent 接入、配置和更新记录。' },
   },

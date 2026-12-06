@@ -105,6 +105,7 @@ test('enrolls at most once, invalidates replaced, expired and revoked invitation
   expect(await definitions.json()).toMatchObject({ data: expect.arrayContaining([
     { description: expect.objectContaining({ key: 'hostAgentBinding', initial: 'invited' }), parameters: {}, diagram: expect.any(String) },
     { description: expect.objectContaining({ key: 'hostAgentUpdate', initial: 'waiting' }), parameters: {}, diagram: expect.any(String) },
+    { description: expect.objectContaining({ key: 'agentDockerUpdate', initial: 'waiting' }), parameters: {}, diagram: expect.stringContaining('waiting') },
   ]) });
   expect(await (await admin.fetch('/hostAgentWorkflows/executions?pageSize=1')).json()).toMatchObject({ data: expect.any(Array), meta: { page: 1, pageSize: 1, total: 9 } });
 });
@@ -179,7 +180,7 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   const id = await createServer(admin, 'Agent configuration');
   const credential = await enroll(request, (await createInvite(admin, id)).token);
   const beat = (body: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest(body, credential));
-  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, monitoring: defaultMonitoringPolicy } });
+  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   const put = (body: unknown) => admin.fetch(`${path(id)}/config`, browserRequest(body, 'PUT'));
   expect((await put({ intervalSeconds: 4, expectedRevision: 0 })).status).toBe(400);
   expect((await put({ intervalSeconds: 3601, expectedRevision: 0 })).status).toBe(400);
@@ -192,14 +193,55 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online' } });
   await reason(await beat(ping(1, 30)), 400, 'HOST_AGENT_INVALID_ACK');
   await reason(await beat(ping(2, 5)), 400, 'HOST_AGENT_INVALID_ACK');
-  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true, monitoring: defaultMonitoringPolicy } });
+  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   await age20Seconds();
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect((await beat(ping(0, 30, '0.9.0'))).status).toBe(200);
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect(await (await put({ intervalSeconds: null, expectedRevision: 1 })).json()).toMatchObject({ data: { config: { revision: 2, intervalSeconds: null, appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
-  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, monitoring: defaultMonitoringPolicy } });
+  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online', config: { revision: 2, appliedRevision: 2, effectiveIntervalSeconds: 45 } } });
+});
+
+test('replaces complete IP sets only while server inventory synchronization is enabled', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Agent inventory');
+  const otherId = await createServer(admin, 'Another server');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const ledgerPath = `/inventory/servers/${id}`;
+  const write = async (values: Record<string, unknown>) => admin.fetch(ledgerPath, browserRequest({ values }, 'PATCH'));
+  const ledger = async (serverPath = ledgerPath) => {
+    const response = await admin.fetch(serverPath);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const profile = {
+    addresses: { publicIps: ['2001:4860:4860:0:0:0:0:8888', '9.9.9.9'], privateIps: ['fd00::3', '10.0.0.3'] },
+    cpu: 12, memoryBytes: 8_500_000_000, systemDiskBytes: 128_000_000_000, os: 'Debian GNU/Linux 13', architecture: 'amd64', kernel: '6.12.1',
+  };
+  const beat = (inventoryProfile: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), inventoryProfile }, credential));
+  expect((await write({ publicIps: ['8.8.8.8', '1.1.1.1'], privateIps: ['10.0.0.2'], bandwidth: 100, notes: '手工备注' })).status).toBe(200);
+  expect((await beat(profile)).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: { agentInventorySync: false, publicIps: ['8.8.8.8', '1.1.1.1'], privateIps: ['10.0.0.2'], agentNotes: null } });
+  expect((await write({ agentNotes: 'not a device report' })).status).toBe(403);
+
+  expect((await write({ agentInventorySync: true })).status).toBe(200);
+  expect((await beat(profile)).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: {
+    publicIps: ['2001:4860:4860::8888', '9.9.9.9'], privateIps: ['10.0.0.3', 'fd00::3'], cpu: 12, memory: 8.5, disk: 128,
+    os: 'Debian GNU/Linux 13', agentNotes: 'Architecture: amd64\nKernel: 6.12.1', bandwidth: 100, notes: '手工备注',
+  } });
+  expect(await ledger(`/inventory/servers/${otherId}`)).toMatchObject({ data: { cpu: null, agentNotes: null } });
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { inventoryProfileReportedAt: expect.any(String) } });
+
+  const { addresses: _addresses, ...withoutAddresses } = profile;
+  expect((await beat({ ...withoutAddresses, cpu: 16 })).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: { publicIps: ['2001:4860:4860::8888', '9.9.9.9'], cpu: 16 } });
+  expect((await beat({ ...profile, addresses: { publicIps: [], privateIps: [] } })).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: { publicIps: [], privateIps: [], cpu: 12 } });
+  expect((await write({ agentInventorySync: false })).status).toBe(200);
+  expect((await beat(profile)).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: { agentInventorySync: false, publicIps: [], privateIps: [] } });
 });
 
 test('acknowledges monitoring replays only for the device and keeps backfill out of current state', async ({ testApp, request }) => {
@@ -265,6 +307,47 @@ test('compacts minute values into weighted ten-minute history and expires old da
   expect(await db.query().selectFrom('infraHostMonitorSamples').where('serverId', '=', id).exists()).toBe(false);
   await compactMonitoring(db, now + 31 * day);
   expect(await (await admin.fetch(`${path(id)}/monitoring?days=30`)).json()).toMatchObject({ data: { historical: [] } });
+});
+
+test('keeps expanded minute history separate from latest data and compacts only valid dimension values', async ({ app, testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Linux extended telemetry');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const options = (body: unknown) => deviceRequest(body, credential);
+  expect(await (await request('/hostAgents/v1/heartbeat', options(ping()))).json()).toMatchObject({ data: { monitoring: { telemetryVersion: 1 } } });
+  const now = Date.now();
+  const at = Math.floor((now - 6 * 86_400_000) / 600_000) * 600_000;
+  const key = 'network:1234567890abcdef';
+  const ethernet = { id: key.slice(8), name: 'eth0', rxBytes: 65_536, txBytes: 0,
+    rxBytesPerSecond: 0, txBytesPerSecond: null, rxLinkBitsPerSecond: 1_000_000_000, txLinkBitsPerSecond: 1_000_000_000 };
+  const telemetry = { load: { one: 1, five: 2, fifteen: 3 }, volumes: [{ id: '1234567890abcdef', name: '/', totalBytes: 100, usedBytes: 25 }],
+    interfaces: [ethernet], diskIo: [{ id: '1234567890abcdef', name: 'sda', readBytesPerSecond: null, writeBytesPerSecond: 3 }] };
+  const resources = { cpuPercent: 20, memoryPercent: 21, rootDiskPercent: 25 };
+  const send = (body: unknown) => request('/hostAgents/v1/monitoring', options(body));
+  const latest = { at: now, revision: 0, resources, telemetry, processes: { complete: true, cpu: [], memory: [], tracked: [] }, probes: [] };
+  const historyAt = (index: number) => at + 60_000 * index;
+  const batch = { id: randomUUID(), live: latest, samples: [0, null, 30].map((rate, i) => ({ at: historyAt(i), ...resources,
+    telemetry: { ...telemetry, interfaces: [{ ...ethernet, rxBytesPerSecond: rate }] } })) };
+  expect((await send({ ...batch, samples: [{ at, ...resources, telemetry: { ...telemetry, interfaces: [ethernet, ethernet] } }] })).status).toBe(400);
+  expect((await send({ ...batch, samples: [{ at, ...resources, telemetry: { ...telemetry, volumes: [{ ...telemetry.volumes[0], usedBytes: 101 }] } }] })).status).toBe(400);
+  expect((await send(batch)).status).toBe(200);
+  expect((await send(batch)).status).toBe(200);
+  await reason(await send({ ...batch, samples: batch.samples.slice(1) }), 409, 'HOST_AGENT_MONITORING_BATCH_MISMATCH');
+  const read = (query: string) => admin.fetch(`${path(id)}/monitoring?days=30&telemetry=${encodeURIComponent(query)}`);
+  const liveAndCatalog = await read('catalog');
+  expect(liveAndCatalog.status).toBe(200);
+  expect(await liveAndCatalog.json()).toMatchObject({ data: { os: 'linux', live: { telemetry, stale: false }, telemetryHistory: { points: [], choices: expect.arrayContaining([
+    { key, name: 'eth0' }, { key: 'volume:1234567890abcdef', name: '/' }, { key: 'disk:1234567890abcdef', name: 'sda' }, { key: 'load', name: 'load' },
+  ]) } } });
+  const fixed = (value: number) => ({ avg: value, min: value, max: value, count: 3 });
+  const point = { at, spanSeconds: 600, metrics: [{ avg: 15, min: 0, max: 30, count: 2 }, null, fixed(65_536), fixed(0), fixed(1_000_000_000), fixed(1_000_000_000)] };
+  expect(await (await read(key)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [point] }, historical: [{ at, cpu: { avg: 20, count: 3 } }] } });
+  const db = app.container.resolve(databaseManagerToken);
+  await compactMonitoring(db, now + 2 * 86_400_000);
+  expect(await (await read(key)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [point] } } });
+  expect(await db.query().selectFrom('infraHostTelemetrySamples').where('serverId', '=', id).exists()).toBe(false);
+  await compactMonitoring(db, now + 31 * 86_400_000);
+  expect(await (await read(key)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [] } } });
 });
 
 test('keeps only the latest accepted resource snapshot and ages it independently of liveness', async ({ app, testApp, request }) => {
@@ -382,13 +465,15 @@ test('negotiates Windows monitoring after heartbeat and reads history and live p
   const resources = { cpuPercent: 11, memoryPercent: 22, rootDiskPercent: 33 };
   const tracked = [{ name: 'notepad.exe', state: 'running' }];
   const probes = [{ url: 'https://example.com/', status: 200, durationMs: 50, error: null }];
-  const batch = { id: randomUUID(), samples: [{ at: Math.floor(at / 60_000) * 60_000, ...resources }],
-    live: { at, revision: 1, resources, processes: { complete: true, tracked, cpu: [], memory: [] }, probes } };
+  const telemetry = { load: { one: 1, five: 2, fifteen: 3 }, volumes: [], interfaces: [], diskIo: [] };
+  const batch = { id: randomUUID(), samples: [{ at: Math.floor(at / 60_000) * 60_000, ...resources, telemetry }],
+    live: { at, revision: 1, resources, processes: { complete: true, tracked, cpu: [], memory: [] }, probes, telemetry } };
   expect((await request('/hostAgents/v1/monitoring', deviceRequest(batch, credential))).status).toBe(200);
   expect(await (await admin.fetch(monitoring)).json()).toMatchObject({ data: {
-    live: { resources, processes: { tracked }, probes, stale: false },
+    os: 'windows', live: { resources, processes: { tracked }, probes, stale: false, telemetry: { ...telemetry, load: null } },
     historical: [{ cpu: { avg: 11, count: 1 }, memory: { avg: 22 }, disk: { avg: 33 } }],
   } });
+  expect(await (await admin.fetch(`${monitoring}?telemetry=load`)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [] } } });
 });
 
 test('scopes update offers and results to the selected device, records replay once, and does not confuse policy reads with heartbeats', async ({ testApp, request }) => {
@@ -423,7 +508,7 @@ test('scopes update offers and results to the selected device, records replay on
   const events = await (await admin.fetch(`${path(a)}/history`)).text();
   expect(events).not.toContain('Untrusted device message');
   expect(history.parse(JSON.parse(events)).data.filter(({ kind }) => kind === 'update').map(({ action }) => action)).toEqual(['succeeded', 'pendingStart', 'pause', 'updating', 'assign']);
-  expect((await request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), extra: 'x'.repeat(5_000) }, credA))).status).toBe(413);
+  expect((await request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), extra: 'x'.repeat(16_384) }, credA))).status).toBe(413);
 });
 
 test('acknowledges a late download failure without changing a paused update or blocking its replacement', async ({ testApp, request }) => {

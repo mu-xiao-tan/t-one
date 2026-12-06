@@ -19,6 +19,7 @@ export interface InventoryField {
   readonly required?: boolean;
   readonly target?: InventoryKind | 'users';
   readonly multiple?: boolean;
+  readonly agentManaged?: boolean;
 }
 
 interface InventoryDefinition {
@@ -74,6 +75,8 @@ export const inventory: Readonly<Record<InventoryKind, InventoryDefinition>> = {
       column('disk', 'Disk (GB)', '磁盘 (GB)', 'number'),
       column('bandwidth', 'Bandwidth (Mbps)', '带宽 (Mbps)', 'number'),
       column('os', 'Operating system', '操作系统'),
+      column('agentInventorySync', 'Update inventory from Agent', '允许 Agent 更新资料', 'boolean'),
+      { ...column('agentNotes', 'Agent information', 'Agent 信息备注', 'multiline'), agentManaged: true },
       column('managementUrl', 'Management URL', '管理地址', 'url'),
       column('openedAt', 'Start date', '开通日期', 'date'),
       ...expiration,

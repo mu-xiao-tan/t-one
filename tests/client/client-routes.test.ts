@@ -89,7 +89,8 @@ describe('app client routes', () => {
         { name: 'servers-detail-deployments-new', authorizedAs: 'infraBook.deployments' },
         { name: 'servers-detail-dockers-new', authorizedAs: 'infraBook.dockers' },
       ] : [page])),
-      ...['agentOverview', 'agentChartNew', 'agentChartEdit', 'agentHealth', 'agentMonitoring', 'agentOperations']
+      ...['agentOverview', 'agentChartNew', 'agentChartEdit', 'agentHealth', 'agentMonitoring', 'agentChecks',
+        'agentCheckNew', 'agentCheckEdit', 'agentCheckDetail', 'agentDocker', 'agentOperations']
         .map((name) => ({ name, authorizedAs: 'infraBook.servers' })),
       { name: 'inventoryReminderDigest', authorizedAs: null },
       { name: 'settingsHome', authorizedAs: null },
