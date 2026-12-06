@@ -255,7 +255,7 @@ it('validates input, sends a cleared override with its revision, and can pause t
   expect(await screen.findByText('The Agent has not confirmed the saved revision.')).toBeVisible();
   expect(await screen.findByText('No Agent activity has been recorded for this server.')).toBeVisible();
   const version = screen.getByRole('textbox', { name: 'Target version' });
-  await user.type(version, '1.2.3-beta.1');
+  await user.type(version, '1.2.3-rc.1');
   expect(screen.getByRole('button', { name: 'Set target version' })).toBeDisabled();
   await user.clear(version);
   await user.type(version, '1.2.3');
@@ -290,6 +290,69 @@ it('submits an update wave only for selected, scoped servers and shows the wave 
   expect(await screen.findByText('Wave wave-test-1 was recorded. Servers selected: 1. Check the result on each server.')).toBeVisible();
   expect(screen.getByRole('checkbox', { name: 'Include Linux A in the update wave' })).not.toBeChecked();
   expect(writes).toEqual([{ body: { serverIds: [id], version: '1.2.3' }, key: expect.stringMatching(/^\d{13}\.[0-9a-f-]+$/u) }]);
+});
+
+it('assigns an exact signed release candidate for a test Agent, not a stable or malformed version', async () => {
+  const user = userEvent.setup();
+  const writes: unknown[] = [];
+  await renderAgent({
+    initial: state({ state: 'online', previewUpdates: true, capabilities: { bind: false, configure: false, update: true, history: false } }),
+    route: `${settings}?server=${id}`,
+    locale: 'zh-CN',
+    respond: async (request, read, change) => {
+      if (request.method !== 'PUT' || !new URL(request.url).pathname.endsWith(`/${path}/update`)) return;
+      const input = await request.json() as { version: string };
+      writes.push(input);
+      change({ ...read(), update: { id: 'op', version: input.version, status: 'waiting', updatedAt: lastSeen, enabled: true } });
+      return Response.json({ data: read() });
+    },
+  });
+  const field = await screen.findByRole('textbox', { name: '目标版本' });
+  const assign = screen.getByRole('button', { name: '设置目标版本' });
+  expect(field).toHaveAccessibleDescription(/测试 Agent 不接收正式更新/u);
+  await user.type(field, '1.2.3');
+  expect(assign).toBeDisabled();
+  await user.type(field, '-rc.01');
+  expect(assign).toBeDisabled();
+  expect(writes).toEqual([]);
+  await user.clear(field);
+  await user.type(field, '1.2.3-rc.1');
+  await user.click(assign);
+  expect(await screen.findByText('等待更新')).toBeVisible();
+  expect(writes).toEqual([{ version: '1.2.3-rc.1' }]);
+});
+
+it('identifies test Agents and prevents mixed-channel wave assignment without preventing pause', async () => {
+  const user = userEvent.setup();
+  const writes: unknown[] = [];
+  await renderAgent({
+    initial: state({ canUpdate: true, previewUpdates: true, capabilities: { bind: false, configure: false, update: true, history: false } }),
+    route: settings,
+    respond: async (request, read) => {
+      const pathname = new URL(request.url).pathname;
+      if (request.method === 'GET' && pathname.endsWith('/hostAgents')) {
+        return Response.json({ data: { [id]: read(), [otherId]: state({ serverId: otherId, canUpdate: true, previewUpdates: false }) } });
+      }
+      if (request.method !== 'POST' || !pathname.endsWith('/hostAgents/updateWaves')) return;
+      writes.push(await request.json());
+      return Response.json({ data: { waveId: 'wave-rc', serverIds: [id] } });
+    },
+  });
+  expect(await screen.findByText('Test Agent · prerelease updates')).toBeVisible();
+  await user.click(screen.getByRole('checkbox', { name: 'Include Linux A in the update wave' }));
+  const field = screen.getByRole('textbox', { name: 'Target version' });
+  const assign = screen.getByRole('button', { name: 'Set target for selected servers' });
+  await user.type(field, '1.2.3-rc.1');
+  await user.click(screen.getByRole('checkbox', { name: 'Include Linux B in the update wave' }));
+  expect(field).toBeDisabled();
+  expect(field).toHaveAccessibleDescription(/Select either standard Agents or test Agents/u);
+  expect(assign).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Pause selected servers' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await user.click(screen.getByRole('checkbox', { name: 'Include Linux B in the update wave' }));
+  await user.click(assign);
+  expect(await screen.findByText('Wave wave-rc was recorded. Servers selected: 1. Check the result on each server.')).toBeVisible();
+  expect(writes).toEqual([{ serverIds: [id], version: '1.2.3-rc.1' }]);
 });
 
 const monitoringPath = `/${path}/monitoring`;

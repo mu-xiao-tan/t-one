@@ -14,6 +14,7 @@ export interface AgentSummary {
   readonly version: string | null;
   readonly lastSeen: string | null;
   readonly canUpdate?: boolean;
+  readonly previewUpdates?: boolean;
 }
 
 export interface AgentUpdate {
@@ -78,8 +79,6 @@ export type AgentHistory<Row = AgentHistoryEntry> = {
 };
 
 export type WithData<T> = { readonly data: T };
-
-export const stableAgentVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 
 export function hostAgentPath(id: string) {
   return `${hostAgentApi}/${encodeURIComponent(id)}`;

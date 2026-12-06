@@ -57,6 +57,42 @@ func TestAuthenticatedHeartbeatReadsBoundedResponse(t *testing.T) {
 	}
 }
 
+func TestPreviewCapabilityHeartbeatWireFormat(t *testing.T) {
+	const field = "previewUpdates"
+	for _, tc := range []struct {
+		name, policy  string
+		send, accepts bool
+	}{
+		{name: "strict legacy server", policy: ``, send: false, accepts: false},
+		{name: "server advertises opt-in", policy: `,"acceptsPreviewUpdates":true`, send: false, accepts: true},
+		{name: "client opted in", policy: `,"acceptsPreviewUpdates":true`, send: true, accepts: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				got, present := request[field]
+				if tc.send != present || (present && string(got) != "true") {
+					t.Errorf("%s = %s (present=%t), capability sent=%t", field, got, present, tc.send)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				fmt.Fprintf(w, `{"data":{"revision":2,"intervalSeconds":30,"update":null%s}}`, tc.policy)
+			}))
+			defer server.Close()
+			transport := client.Transport{Client: server.Client()}
+			policy, err := transport.Heartbeat(t.Context(), server.URL, "test-device", client.Heartbeat{Version: "1.2.3-rc.5", PreviewUpdates: tc.send})
+			if err != nil || policy.Revision != 2 || policy.AcceptsPreviewUpdates != tc.accepts {
+				t.Fatalf("heartbeat result = %+v, err=%v; accepts preview updates=%v", policy, err, tc.accepts)
+			}
+		})
+	}
+}
+
 func TestMonitoringNegotiationNeverChangesTheHeartbeatRequest(t *testing.T) {
 	for _, tt := range []struct {
 		name, os, suffix string

@@ -79,11 +79,13 @@ export default defineApiRoutes((app: Application) => {
     security: [], responses: { '200': dataResponse(z.object({ credential: z.string() })), ...deviceErrors },
   }), apiValidator('json', inviteInput), async (c) => c.json({ data: await service.enroll(c.req.valid('json').token) }));
   router.post('/hostAgents/v1/heartbeat', ...hostAgentDevice, describeRoute({
-    tags, operationId: 'acceptHostAgentHeartbeat', summary: 'Accept the latest host Agent heartbeat', description: 'Requires the host Agent Bearer credential.',
-    security: [], responses: { '200': dataResponse(heartbeatResponse), '400': apiErrorResponse(400), ...deviceErrors },
+    tags, operationId: 'acceptHostAgentHeartbeat', summary: 'Accept the latest host Agent heartbeat',
+    description: 'Requires the host Agent Bearer credential. Test Agents may advertise preview updates after the server returns acceptsPreviewUpdates. Omitting previewUpdates on an accepted heartbeat clears the capability.',
+    security: [], responses: { '200': dataResponse(heartbeatResponse), '400': apiErrorResponse(400), '409': apiErrorResponse(409), ...deviceErrors },
   }), apiValidator('json', heartbeatInput), async (c) => c.json({ data: await service.heartbeat(c.var.hostAgentCredential, c.req.valid('json')) }));
   router.post('/hostAgents/v1/policy', ...device, describeRoute({
-    tags, operationId: 'getHostAgentPolicy', summary: 'Get the selected host Agent update', description: 'Requires the host Agent Bearer credential. No request body; does not count as a heartbeat.',
+    tags, operationId: 'getHostAgentPolicy', summary: 'Get the selected host Agent update',
+    description: 'Requires the host Agent Bearer credential. Offers only a version matching the binding’s update channel. No request body; does not count as a heartbeat.',
     security: [], responses: { '200': dataResponse(policyResponse), ...deviceErrors },
   }), async (c) => c.json({ data: await service.policy(c.var.hostAgentCredential) }));
   router.post('/hostAgents/v1/updateResult', ...device, describeRoute({
@@ -156,8 +158,8 @@ export default defineApiRoutes((app: Application) => {
     }])) });
   });
   router.post('/hostAgents/updateWaves', ...browser, requireAccess('update'), smallBody, describeRoute({
-    tags, operationId: 'createHostAgentUpdateWave', summary: 'Assign or pause a stable version for up to 50 selected servers',
-    description: 'Every server requires current scoped View and Update. A failed target rolls back the entire wave.',
+    tags, operationId: 'createHostAgentUpdateWave', summary: 'Assign or pause an update for up to 50 selected servers',
+    description: 'Every server requires current scoped View and Update and must match the assigned version’s release channel. A failed target rolls back the entire wave.',
     responses: { '200': dataResponse(waveResponse), ...mutationErrors },
   }), apiValidator('header', operationHeader), apiValidator('json', waveInput), async (c) => {
     const { serverIds: requested, version } = c.req.valid('json');
@@ -219,7 +221,9 @@ export default defineApiRoutes((app: Application) => {
       (tx, actor) => service.configure(tx, serverId, actor, input.intervalSeconds, input.expectedRevision)));
   });
   router.put('/hostAgents/:serverId/update', ...browser, requireAccess('update'), smallBody, describeRoute({
-    tags, operationId: 'assignHostAgentUpdate', summary: 'Assign a stable version or pause updates for one server', responses: { '200': dataResponse(detailResponse), ...mutationErrors },
+    tags, operationId: 'assignHostAgentUpdate', summary: 'Assign an update version or pause updates for one server',
+    description: 'Stable versions require a standard binding. Release candidates require a binding that advertised preview updates.',
+    responses: { '200': dataResponse(detailResponse), ...mutationErrors },
   }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', assignInput), async (c) => {
     const { serverId } = c.req.valid('param');
     const input = c.req.valid('json');

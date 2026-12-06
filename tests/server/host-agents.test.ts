@@ -162,12 +162,14 @@ test('uses both ordinary inventory scope and each management scope; device crede
     const result = await ordinary.fetch(`${path(a)}/${suffix}`, method === 'GET' ? undefined : browserRequest({}, method));
     expect(result.status).toBe(403);
   }
+  expect((await ordinary.fetch(`${path(b)}/update`, browserRequest({ version: '2.0.0-rc.1' }, 'PUT'))).status).toBe(403);
+  expect((await ordinary.fetch('/hostAgents/updateWaves', browserRequest({ serverIds: [b], version: '2.0.0-rc.1' }))).status).toBe(403);
   const credential = await enroll(request, (await createInvite(ordinary, a)).token);
   expect((await request('/hostAgents/v1/heartbeat', deviceRequest(ping(), credential))).status).toBe(200);
   const list = await ordinary.fetch(`/hostAgents?serverIds=${a},${b},${c}`);
   expect(await list.json()).toEqual({ data: {
-    [a]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false },
-    [b]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false },
+    [a]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false, previewUpdates: false },
+    [b]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false, previewUpdates: false },
   } });
   expect((await request(path(a), { headers: { Authorization: `Bearer ${credential}` } })).status).toBe(401);
   expect((await request(`/inventory/servers/${a}`, { headers: { Authorization: `Bearer ${credential}` } })).status).toBe(401);
@@ -180,7 +182,7 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   const id = await createServer(admin, 'Agent configuration');
   const credential = await enroll(request, (await createInvite(admin, id)).token);
   const beat = (body: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest(body, credential));
-  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
+  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   const put = (body: unknown) => admin.fetch(`${path(id)}/config`, browserRequest(body, 'PUT'));
   expect((await put({ intervalSeconds: 4, expectedRevision: 0 })).status).toBe(400);
   expect((await put({ intervalSeconds: 3601, expectedRevision: 0 })).status).toBe(400);
@@ -193,13 +195,13 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online' } });
   await reason(await beat(ping(1, 30)), 400, 'HOST_AGENT_INVALID_ACK');
   await reason(await beat(ping(2, 5)), 400, 'HOST_AGENT_INVALID_ACK');
-  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
+  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   await age20Seconds();
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect((await beat(ping(0, 30, '0.9.0'))).status).toBe(200);
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect(await (await put({ intervalSeconds: null, expectedRevision: 1 })).json()).toMatchObject({ data: { config: { revision: 2, intervalSeconds: null, appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
-  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
+  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online', config: { revision: 2, appliedRevision: 2, effectiveIntervalSeconds: 45 } } });
 });
 
@@ -483,7 +485,7 @@ test('scopes update offers and results to the selected device, records replay on
   const credA = await enroll(request, (await createInvite(admin, a)).token);
   const credB = await enroll(request, (await createInvite(admin, b)).token);
   const plan = (version: string | null) => admin.fetch(`${path(a)}/update`, browserRequest({ version }, 'PUT'));
-  expect((await plan('2.0.0-rc.1')).status).toBe(400);
+  await reason(await plan('2.0.0-rc.1'), 400, 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED');
   expect((await plan('https://other.example')).status).toBe(400);
   expect((await (await plan('2.0.0')).json()).data.update).toMatchObject({ version: '2.0.0', status: 'waiting', enabled: true });
   const getPolicy = (credential: string) => request('/hostAgents/v1/policy', deviceRequest(undefined, credential));
@@ -566,4 +568,99 @@ test('applies a selected update wave atomically and preserves its first receipt'
   expect(offerA.id).not.toBe(offerB.id);
   expect(await (await admin.fetch(path(a))).json()).toMatchObject({ data: { update: { id: offerA.id, waveId: wave.waveId } } });
   expect(await (await admin.fetch(path(b))).json()).toMatchObject({ data: { update: { id: offerB.id, waveId: wave.waveId } } });
+});
+
+test('isolates signed update targets by the latest accepted heartbeat capability, not the reported version', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Preview update channel');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const rc = '2.0.0-rc.2';
+  const current = (revision = 0, interval = 30) => ping(revision, interval, '2.0.0-rc.1');
+  const beat = (body: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest(body, credential));
+  const assign = (version: string | null) => admin.fetch(`${path(id)}/update`, browserRequest({ version }, 'PUT'));
+  const policy = () => request('/hostAgents/v1/policy', deviceRequest(undefined, credential));
+  const offerShape = z.object({ data: z.object({ update: z.object({ id: z.string(), version: z.literal(rc) }) }) });
+
+  expect(await (await beat(current())).json()).toMatchObject({ data: { acceptsPreviewUpdates: true, update: null } });
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { version: '2.0.0-rc.1', previewUpdates: false } });
+  await reason(await assign(rc), 400, 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED');
+  expect((await assign('2.0.0')).status).toBe(200);
+  expect(await (await policy()).json()).toMatchObject({ data: { update: { version: '2.0.0' } } });
+
+  const config = await admin.fetch(`${path(id)}/config`, browserRequest({ intervalSeconds: 45, expectedRevision: 0 }, 'PUT'));
+  expect(config.status).toBe(200);
+  expect((await beat({ ...current(1, 45), previewUpdates: 'true' })).status).toBe(400);
+  expect(await (await beat({ ...current(1, 45), previewUpdates: true })).json()).toMatchObject({ data: { update: null } });
+  expect(await (await admin.fetch(`/hostAgents?serverIds=${id}`)).json()).toMatchObject({ data: { [id]: { canUpdate: true, previewUpdates: true } } });
+  await reason(await assign('2.0.1'), 400, 'HOST_AGENT_STABLE_UPDATES_REQUIRED');
+  for (const invalid of ['2.0.0-rc.0', '2.0.0-rc.01', '2.0.0-rc.1+build', '2.0.0-beta.1']) {
+    expect((await assign(invalid)).status).toBe(400);
+  }
+  const assignment = await assign(rc);
+  expect(assignment.status).toBe(200);
+  expect(await assignment.json()).toMatchObject({ data: { previewUpdates: true, update: { version: rc, status: 'waiting' } } });
+  const offer = offerShape.parse(await (await policy()).json()).data.update;
+
+  expect(await (await beat(current())).json()).toMatchObject({ data: { update: null } });
+  expect(await (await policy()).json()).toEqual({ data: { update: offer } });
+  expect(await (await beat(current(1, 45))).json()).toMatchObject({ data: { update: null } });
+  expect(await (await policy()).json()).toEqual({ data: { update: null } });
+  expect(await (await admin.fetch(`/hostAgents?serverIds=${id}`)).json()).toMatchObject({ data: { [id]: { canUpdate: true, previewUpdates: false } } });
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { previewUpdates: false, update: { ...offer, status: 'waiting' } } });
+  await reason(await assign(rc), 400, 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED');
+  const result = (status: string) => request('/hostAgents/v1/updateResult', deviceRequest({ ...offer, status }, credential));
+  await reason(await result('updating'), 409, 'HOST_AGENT_RESULT_CONFLICT');
+
+  expect(await (await beat({ ...current(1, 45), previewUpdates: true })).json()).toMatchObject({ data: { update: offer } });
+  expect((await result('updating')).status).toBe(200);
+  expect(await (await beat(current(1, 45))).json()).toMatchObject({ data: { update: null } });
+  expect((await assign(null)).status).toBe(200);
+  for (const stage of ['pendingStart', 'succeeded', 'succeeded', 'updating']) {
+    expect((await result(stage)).status).toBe(200);
+  }
+  expect(await (await admin.fetch(`${path(id)}/history`)).json()).toMatchObject({ data: [
+    { action: 'succeeded', version: rc }, { action: 'pendingStart', version: rc }, { action: 'pause', version: rc }, { action: 'updating', version: rc },
+    { action: 'assign', version: rc }, { action: 'pause', version: '2.0.0' }, { action: 'configure' },
+    { action: 'assign', version: '2.0.0' }, { action: 'enroll' }, { action: 'invite' },
+  ] });
+});
+
+test('rolls back a mixed update wave without altering prior targets or including unselected test Agents', async ({ app, testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const a = await createServer(admin, 'Wave one');
+  const b = await createServer(admin, 'Wave two');
+  const [preview, stable] = [a, b].sort();
+  const unselected = await createServer(admin, 'Wave three');
+  const previewCredential = await enroll(request, (await createInvite(admin, preview)).token);
+  const stableCredential = await enroll(request, (await createInvite(admin, stable)).token);
+  const otherCredential = await enroll(request, (await createInvite(admin, unselected)).token);
+  const assign = (version: string) => admin.fetch('/hostAgents/updateWaves', browserRequest({ serverIds: [stable, preview], version }));
+  const beat = (credential: string, previewUpdates: boolean) => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), previewUpdates }, credential));
+  const policy = (credential: string) => request('/hostAgents/v1/policy', deviceRequest(undefined, credential));
+  const rc = '2.0.0-rc.2';
+  const waves = app.container.resolve(databaseManagerToken).repository('infraHostAgentWaves');
+  const previousWaves = await waves.count();
+
+  expect((await beat(previewCredential, true)).status).toBe(200);
+  expect((await beat(stableCredential, false)).status).toBe(200);
+  expect((await beat(otherCredential, true)).status).toBe(200);
+  const original = await admin.fetch(`${path(preview)}/update`, browserRequest({ version: '2.0.0-rc.1' }, 'PUT'));
+  expect(original.status).toBe(200);
+  const originalPolicy = await (await policy(previewCredential)).json();
+  expect(originalPolicy).toMatchObject({ data: { update: { version: '2.0.0-rc.1' } } });
+
+  await reason(await assign(rc), 400, 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED');
+  await reason(await assign('2.0.0'), 400, 'HOST_AGENT_STABLE_UPDATES_REQUIRED');
+  expect(await waves.count()).toBe(previousWaves);
+  expect(await (await policy(previewCredential)).json()).toEqual(originalPolicy);
+  expect(await (await policy(stableCredential)).json()).toEqual({ data: { update: null } });
+
+  expect((await beat(stableCredential, true)).status).toBe(200);
+  const applied = await assign(rc);
+  expect(applied.status).toBe(200);
+  expect(await applied.json()).toMatchObject({ data: { serverIds: [preview, stable] } });
+  expect(await waves.count()).toBe(previousWaves + 1);
+  expect(await (await policy(previewCredential)).json()).toMatchObject({ data: { update: { version: rc } } });
+  expect(await (await policy(stableCredential)).json()).toMatchObject({ data: { update: { version: rc } } });
+  expect(await (await policy(otherCredential)).json()).toEqual({ data: { update: null } });
 });

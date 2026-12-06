@@ -28,6 +28,9 @@ const newBinary = "verified release executable bytes"
 
 var request = update.Request{ID: "assignment-1", Version: target}
 
+const previewOld = "1.10.0-rc.2"
+const previewTarget = "1.10.0-rc.10"
+
 type fixture struct {
 	ctl       update.Controller
 	running   bool
@@ -35,10 +38,16 @@ type fixture struct {
 	broken    string
 	restarts  []string
 	reports   []string
+	requests  atomic.Int32
 	downloads atomic.Int32
 }
 
 func newFixture(t *testing.T, running bool, artifact func(map[string]any, []byte) []byte, response func(string, http.ResponseWriter) bool) *fixture {
+	t.Helper()
+	return newReleaseFixture(t, running, old, target, false, artifact, response)
+}
+
+func newReleaseFixture(t *testing.T, running bool, old, target string, preview bool, artifact func(map[string]any, []byte) []byte, response func(string, http.ResponseWriter) bool) *fixture {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.Chmod(root, 0700); err != nil {
@@ -51,6 +60,9 @@ func newFixture(t *testing.T, running bool, artifact func(map[string]any, []byte
 	if err := os.WriteFile(filepath.Join(dir, "t-one-agent"), []byte("known-good executable"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(filepath.Join(dir, "t-one-agent"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink("versions/"+old, filepath.Join(root, "current")); err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +72,9 @@ func newFixture(t *testing.T, running bool, artifact func(map[string]any, []byte
 	}
 	archive := makeArchive(t, "t-one-agent")
 	manifest := map[string]any{"schema": 1, "channel": "stable", "version": target, "os": "linux", "arch": "amd64", "build": "standard", "minKernel": "4.18.0", "protocolMin": 1, "protocolMax": 1, "size": len(archive), "sha256": fmt.Sprintf("%x", sha256.Sum256(archive))}
+	if preview {
+		manifest["channel"] = "preview"
+	}
 	if artifact != nil {
 		archive = artifact(manifest, archive)
 	}
@@ -72,29 +87,55 @@ func newFixture(t *testing.T, running bool, artifact func(map[string]any, []byte
 	if running {
 		f.live = old
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".tar.gz") {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.requests.Add(1)
+		if strings.HasSuffix(r.URL.Path, ".tar.gz") || strings.HasSuffix(r.URL.Path, ".tgz") {
 			f.downloads.Add(1)
 		}
 		if response != nil && response(r.URL.Path, w) {
 			return
 		}
-		switch r.URL.Path {
+		path := r.URL.Path
+		if preview {
+			var ok bool
+			path, ok = strings.CutPrefix(path, "/releases")
+			if !ok || !strings.HasPrefix(path, "/download/") || r.URL.RawQuery != "" {
+				t.Errorf("unexpected preview request: %s", r.URL)
+				http.NotFound(w, r)
+				return
+			}
+		}
+		switch path {
 		case "/tags/agent-v" + target:
 			fmt.Fprintf(w, `{"tag_name":"agent-v%s","draft":false,"prerelease":false}`, target)
 		case "/download/agent-v" + target + "/t-one-agent-linux-amd64-standard.manifest.json":
 			w.Write(body)
 		case "/download/agent-v" + target + "/t-one-agent-linux-amd64-standard.manifest.sig":
 			w.Write(sig)
-		case "/download/agent-v" + target + "/t-one-agent-linux-amd64-standard.tar.gz":
+		case "/download/agent-v" + target + "/t-one-agent-linux-amd64-standard.tar.gz", "/download/agent-v" + target + "/t-one-agent-linux-amd64-standard.tgz":
+			if strings.HasSuffix(path, ".tgz") != preview {
+				t.Errorf("unexpected release archive path: %s", path)
+				http.NotFound(w, r)
+				return
+			}
 			w.Write(archive)
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})
+	var server *httptest.Server
+	var store update.Store
+	if preview {
+		server = httptest.NewTLSServer(handler)
+		store.PreviewURL = server.URL + "/releases/"
+	} else {
+		server = httptest.NewServer(handler)
+		store.URL = server.URL
+	}
 	t.Cleanup(server.Close)
+	store.Client, store.PublicKey = server.Client(), pub
 	f.ctl = update.Controller{
-		Root: root, Store: update.Store{URL: server.URL, Client: server.Client(), PublicKey: pub},
+		Root: root, Store: store,
 		Identity: update.Identity{OS: "linux", Arch: "amd64", Build: "standard", Protocol: 1, Kernel: "6.12.0-test"},
 		Service: update.Service{
 			Running: func(context.Context) (bool, error) { return f.running, nil },
@@ -176,6 +217,139 @@ func TestCheckThenApplyVerifiedRelease(t *testing.T) {
 	}
 	if _, err := f.ctl.Apply(ctx, request); err != nil || f.downloads.Load() != 1 || len(f.restarts) != 1 || len(f.reports) != 2 {
 		t.Fatalf("replayed request repeated effects: %v, downloads=%d, restarts=%v, reports=%v", err, f.downloads.Load(), f.restarts, f.reports)
+	}
+}
+
+func TestPreviewReleaseChecksAppliesAndRecoversReport(t *testing.T) {
+	f := newReleaseFixture(t, true, previewOld, previewTarget, true, nil, nil)
+	ctx := t.Context()
+	req := update.Request{ID: request.ID, Version: previewTarget}
+	if version, err := f.ctl.Check(ctx, req.Version); err != nil || version != previewTarget || f.downloads.Load() != 0 || f.current(t) != previewOld {
+		t.Fatalf("Check = %q, %v; downloads=%d, current=%s", version, err, f.downloads.Load(), f.current(t))
+	}
+	report := f.ctl.Report
+	f.ctl.Report = func(ctx context.Context, result update.Result) error {
+		if result.Status == update.Succeeded {
+			return errors.New("result endpoint offline")
+		}
+		return report(ctx, result)
+	}
+	if got, err := f.ctl.Apply(ctx, req); err == nil || got.Status != update.Succeeded || f.live != previewTarget || f.current(t) != previewTarget {
+		t.Fatalf("Apply = %+v, %v; live=%s, current=%s", got, err, f.live, f.current(t))
+	}
+	if data, err := os.ReadFile(filepath.Join(f.ctl.Root, "current", "t-one-agent")); err != nil || string(data) != newBinary {
+		t.Fatalf("installed bytes = %q, %v", data, err)
+	}
+	f.ctl.Report = report
+	if got, err := f.ctl.Recover(ctx); err != nil || got.Status != update.Succeeded {
+		t.Fatalf("Recover = %+v, %v", got, err)
+	}
+	if got, err := f.ctl.Apply(ctx, req); err != nil || got.Status != update.Succeeded || f.downloads.Load() != 1 || !reflect.DeepEqual(f.restarts, []string{previewTarget}) || !reflect.DeepEqual(f.reports, []string{update.Updating, update.Succeeded}) {
+		t.Fatalf("Replay = %+v, %v; downloads=%d, restarts=%v, reports=%v", got, err, f.downloads.Load(), f.restarts, f.reports)
+	}
+}
+
+func TestPreviewReleaseRejectsCrossChannelAndDowngradeWithoutNetwork(t *testing.T) {
+	f := newReleaseFixture(t, true, previewOld, previewTarget, true, nil, nil)
+	for _, version := range []string{"", "1.10.0", "1.10.0-rc.1", "1.10.0-rc.0", "1.10.0-rc.02", "1.10.0-rc.2+build"} {
+		if got, err := f.ctl.Check(t.Context(), version); err == nil {
+			t.Errorf("Check(%q) accepted target: %q", version, got)
+		}
+		if got, err := f.ctl.Apply(t.Context(), update.Request{Version: version}); err == nil {
+			t.Errorf("Apply(%q) accepted target: %+v", version, got)
+		}
+	}
+	if got, err := f.ctl.Check(t.Context(), previewOld); err != nil || got != "" {
+		t.Fatalf("Check(current) = %q, %v", got, err)
+	}
+	if f.requests.Load() != 0 || f.current(t) != previewOld || len(f.restarts) != 0 {
+		t.Fatalf("rejected targets had effects: requests=%d, current=%s, restarts=%v", f.requests.Load(), f.current(t), f.restarts)
+	}
+}
+
+func TestPreviewReleaseRejectsUntrustedAssets(t *testing.T) {
+	for _, name := range []string{"wrong key", "wrong manifest channel", "redirect", "plaintext source"} {
+		t.Run(name, func(t *testing.T) {
+			f := newReleaseFixture(t, true, previewOld, previewTarget, true, func(m map[string]any, archive []byte) []byte {
+				if name == "wrong manifest channel" {
+					m["channel"] = "prerelease"
+				}
+				return archive
+			}, func(p string, w http.ResponseWriter) bool {
+				if name == "redirect" && strings.HasSuffix(p, ".manifest.json") {
+					w.Header().Set("Location", "/releases/download/redirected")
+					w.WriteHeader(http.StatusFound)
+					return true
+				}
+				return false
+			})
+			if name == "wrong key" {
+				pub, _, err := ed25519.GenerateKey(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.ctl.Store.PublicKey = pub
+			} else if name == "plaintext source" {
+				f.ctl.Store.PreviewURL = strings.Replace(f.ctl.Store.PreviewURL, "https://", "http://", 1)
+			}
+			got, err := f.ctl.Apply(t.Context(), update.Request{ID: request.ID, Version: previewTarget})
+			if err == nil || got.Status != update.Failed || f.current(t) != previewOld || f.downloads.Load() != 0 || len(f.restarts) != 0 || !reflect.DeepEqual(f.reports, []string{update.Failed}) {
+				t.Fatalf("Apply = %+v, %v; current=%s, downloads=%d, restarts=%v, reports=%v", got, err, f.current(t), f.downloads.Load(), f.restarts, f.reports)
+			}
+			if name == "redirect" && f.requests.Load() != 1 || name == "plaintext source" && f.requests.Load() != 0 {
+				t.Fatalf("unexpected network requests: %d", f.requests.Load())
+			}
+		})
+	}
+}
+
+func TestPreviewReleaseRecoversInterruptedActivation(t *testing.T) {
+	f := newReleaseFixture(t, true, previewOld, previewTarget, true, nil, nil)
+	ctx := t.Context()
+	req := update.Request{ID: request.ID, Version: previewTarget}
+	restart := f.ctl.Service.Restart
+	const crash = "preview updater interrupted"
+	f.ctl.Service.Restart = func(context.Context) error { panic(crash) }
+	func() {
+		defer func() {
+			if got := recover(); got != crash {
+				t.Fatalf("expected interruption after selecting candidate, got %v", got)
+			}
+		}()
+		f.ctl.Apply(ctx, req)
+	}()
+	if f.current(t) != previewTarget {
+		t.Fatalf("expected candidate selected before crash; current=%s", f.current(t))
+	}
+	f.ctl.Service.Restart = restart
+	if got, err := f.ctl.Recover(ctx); err == nil || got.Status != update.RolledBack || f.live != previewOld || f.current(t) != previewOld || !reflect.DeepEqual(f.reports, []string{update.Updating, update.RolledBack}) {
+		t.Fatalf("Recover = %+v, %v; live=%s, current=%s, reports=%v", got, err, f.live, f.current(t), f.reports)
+	}
+}
+
+func TestPreviewReleasePendingStartStaysStoppedUntilValidated(t *testing.T) {
+	f := newReleaseFixture(t, false, previewOld, previewTarget, true, nil, nil)
+	ctx := t.Context()
+	req := update.Request{ID: request.ID, Version: previewTarget}
+	if got, err := f.ctl.Apply(ctx, req); err != nil || got.Status != update.PendingStart || f.current(t) != previewTarget || f.running {
+		t.Fatalf("Apply = %+v, %v; current=%s, running=%t", got, err, f.current(t), f.running)
+	}
+	if got, err := f.ctl.Recover(ctx); err != nil || got.Status != update.PendingStart || len(f.restarts) != 0 || f.running {
+		t.Fatalf("Recover = %+v, %v; running=%t, restarts=%v", got, err, f.running, f.restarts)
+	}
+	f.broken = previewTarget
+	if got, err := f.ctl.Start(ctx); err == nil || got.Status != update.RolledBack || f.running || f.current(t) != previewOld || !reflect.DeepEqual(f.reports, []string{update.Updating, update.PendingStart, update.RolledBack}) {
+		t.Fatalf("Start = %+v, %v; current=%s, running=%t, reports=%v", got, err, f.current(t), f.running, f.reports)
+	}
+}
+
+func TestFormalUpdaterDoesNotApplyPreviewTarget(t *testing.T) {
+	f := newFixture(t, true, nil, nil)
+	if result, err := f.ctl.Apply(t.Context(), update.Request{ID: request.ID, Version: previewTarget}); err == nil || result.Status != "" {
+		t.Fatalf("formal updater accepted preview target: %+v, %v", result, err)
+	}
+	if f.requests.Load() != 0 || f.current(t) != old || len(f.reports) != 0 || len(f.restarts) != 0 {
+		t.Fatalf("preview target had formal updater effects: requests=%d, current=%s, reports=%v, restarts=%v", f.requests.Load(), f.current(t), f.reports, f.restarts)
 	}
 }
 

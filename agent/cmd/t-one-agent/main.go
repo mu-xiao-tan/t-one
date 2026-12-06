@@ -16,6 +16,7 @@ import (
 var version = "0.0.0"
 var build = "standard"
 var releaseKey string
+var previewReleaseURL string // set only by the preview release build
 
 const help = `用法：t-one-agent <命令>
 
@@ -42,7 +43,8 @@ func main() {
 	}
 	app := application{
 		version: version, build: build, trustKey: releaseKey, paths: paths,
-		readInput: os.Stdin, out: os.Stdout, diagnostics: os.Stderr,
+		previewReleaseURL: previewReleaseURL,
+		readInput:         os.Stdin, out: os.Stdout, diagnostics: os.Stderr,
 		transport: &client.Transport{},
 	}
 	if err := app.run(ctx, os.Args[1:]); err != nil {
@@ -53,6 +55,7 @@ func main() {
 
 type application struct {
 	version, build, trustKey string
+	previewReleaseURL        string
 	paths                    paths
 	readInput                *os.File
 	out, diagnostics         io.Writer

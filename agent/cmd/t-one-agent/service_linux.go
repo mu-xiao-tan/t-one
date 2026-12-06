@@ -17,6 +17,7 @@ import (
 const daemonUnit = "t-one-agent.service"
 const timerUnit = "t-one-agent-update.timer"
 const updateUnit = "t-one-agent-update.service"
+const updaterName = "t-one-agent-updater"
 
 func executable(p paths) string { return filepath.Join(p.root, "current", "t-one-agent") }
 
@@ -182,14 +183,17 @@ func (app application) installExecutable() error {
 	if app.version == "" || strings.ContainsAny(app.version, "/\\ \t\r\n") || app.version == "." || app.version == ".." {
 		return errors.New("构建版本无效")
 	}
-	if err := os.MkdirAll(app.paths.root, 0755); err != nil {
+	if err := makeExecutableDirectory(app.paths.root); err != nil {
+		return err
+	}
+	if err := app.checkUpdateChannel(updaterName, func(marker string) error { return os.Mkdir(marker, 0700) }); err != nil {
 		return err
 	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	updater := filepath.Join(app.paths.root, "t-one-agent-updater")
+	updater := filepath.Join(app.paths.root, updaterName)
 	if _, err := os.Lstat(updater); errors.Is(err, os.ErrNotExist) {
 		// 恢复入口独立于 current，候选程序不能启动时仍可回退。
 		if err := copyExecutable(self, updater); err != nil {
@@ -205,14 +209,36 @@ func (app application) installExecutable() error {
 		return err
 	}
 	target := filepath.Join("versions", app.version)
-	dir := filepath.Join(app.paths.root, target)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	versions := filepath.Join(app.paths.root, "versions")
+	if err := makeExecutableDirectory(versions); err != nil {
+		return err
+	}
+	dir := filepath.Join(versions, app.version)
+	if err := makeExecutableDirectory(dir); err != nil {
 		return err
 	}
 	if err := copyExecutable(self, filepath.Join(dir, "t-one-agent")); err != nil {
 		return err
 	}
 	return os.Symlink(target, current)
+}
+
+func makeExecutableDirectory(path string) error {
+	if err := os.Mkdir(path, 0755); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("Agent 安装路径不是目录：%s", path)
+		}
+		return nil
+	}
+	// 安装者的 umask 不能阻止低权限服务遍历新建的程序目录。
+	return os.Chmod(path, 0755)
 }
 
 func copyExecutable(source, dest string) error {
@@ -318,7 +344,7 @@ NoNewPrivileges=yes
 ProtectHome=yes
 PrivateTmp=yes
 TimeoutStartSec=5min
-`, filepath.Join(app.paths.root, "t-one-agent-updater"))
+`, filepath.Join(app.paths.root, updaterName))
 	case timerUnit:
 		return managed + `[Unit]
 Description=Check assigned T-One Agent update

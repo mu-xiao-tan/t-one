@@ -128,6 +128,7 @@ const hostAgents = {
     confirmHint: 'This pauses future attempts on the selected servers ({{count}}). It does not interrupt updates already in progress.',
     accepted: 'Wave {{id}} was recorded. Servers selected: {{count}}. Check the result on each server.',
     selectionChanged: 'Some selected servers can no longer be updated. Clear the selection and choose again.',
+    mixedChannels: 'Select either standard Agents or test Agents to assign a version. You can still pause updates for all selected servers.',
     clearSelection: 'Clear selected servers',
     id: 'Update wave ID',
   },
@@ -184,6 +185,9 @@ const hostAgents = {
     policy: 'Update policy',
     hint: 'Enter a stable, signed release version (for example, 1.2.3). Pausing stops future attempts; it does not interrupt an update already in progress.',
     invalid: 'Enter a stable version in major.minor.patch format.',
+    previewAgent: 'Test Agent · prerelease updates',
+    previewHint: 'Enter an exact signed test release candidate (for example, 1.2.3-rc.1). Test Agents cannot receive stable updates. Pausing does not interrupt an update already in progress.',
+    previewInvalid: 'Enter a test release candidate in major.minor.patch-rc.N format, where N starts at 1 and has no leading zeros.',
     assign: 'Set target version',
     pause: 'Pause updates',
     status: {
@@ -236,11 +240,13 @@ const hostAgents = {
     conflict: 'The saved revision changed. Review the latest settings before submitting again.',
     uncertain: 'The request outcome is unknown. Retry the original request without changing its values.',
     original: 'A previous request is still unresolved. Retry using the original values.',
+    previewUpdatesRequired: 'Only test Agents that advertise prerelease updates can receive a release candidate. Review the current selection before retrying.',
+    stableUpdatesRequired: 'Test Agents cannot receive stable updates. Review the current selection before retrying.',
   },
   actions: {
     bind: { title: 'Bind or revoke', description: 'Issue invitations or revoke Agent access on permitted servers.' },
     configure: { title: 'Configure', description: 'Manage heartbeat intervals, monitoring policies, and independent checks on permitted servers.' },
-    update: { title: 'Manage updates', description: 'Assign a stable update target or pause automatic updates on permitted servers.' },
+    update: { title: 'Manage updates', description: 'Assign a release matching the Agent’s update channel or pause automatic updates on permitted servers.' },
     history: { title: 'View activity', description: 'Review Agent binding, configuration, and update events on permitted servers.' },
   },
 };

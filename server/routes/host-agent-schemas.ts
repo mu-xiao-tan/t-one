@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { agentUpdateVersionPattern } from '../../shared/host-agent-update.js';
 import { deviceResults } from '../providers/host-agent-lifecycles.js';
 import { inventoryProfile } from '../providers/host-agent-inventory.js';
 import {
-  invitePattern, maxConfigRevision, reportedVersionPattern, stableVersionPattern, states,
+  invitePattern, maxConfigRevision, reportedVersionPattern, states,
 } from '../providers/host-agent-state.js';
 import { inventoryIdPattern } from '../providers/inventory-validation.js';
 import { monitoringPolicy } from './host-agent-monitoring-schemas.js';
@@ -11,7 +12,7 @@ const id = z.string().regex(inventoryIdPattern);
 const intervalSeconds = z.number().int().min(5).max(3600);
 const revision = z.number().int().min(0).max(maxConfigRevision);
 const timestamp = z.iso.datetime();
-const stableVersion = z.string().max(64).regex(stableVersionPattern);
+const updateVersion = z.string().max(64).regex(agentUpdateVersionPattern);
 const reportedVersion = z.string().max(64).regex(reportedVersionPattern);
 
 export const serverParams = z.object({ serverId: id });
@@ -30,7 +31,7 @@ const resourcePercent = z.number().min(0).max(100).nullable();
 const resourceSnapshot = z.strictObject({
   cpuPercent: resourcePercent, memoryPercent: resourcePercent, rootDiskPercent: resourcePercent,
 });
-const heartbeatFields = { version: reportedVersion, arch: z.literal('amd64'), appliedRevision: revision, intervalSeconds, inventoryProfile: inventoryProfile.optional() };
+const heartbeatFields = { version: reportedVersion, arch: z.literal('amd64'), appliedRevision: revision, intervalSeconds, inventoryProfile: inventoryProfile.optional(), previewUpdates: z.boolean().optional() };
 export const heartbeatInput = z.discriminatedUnion('os', [
   z.strictObject({
     ...heartbeatFields, os: z.literal('linux'), build: z.literal('standard'),
@@ -41,20 +42,21 @@ export const heartbeatInput = z.discriminatedUnion('os', [
   z.strictObject({ ...heartbeatFields, os: z.literal('windows'), build: z.enum(['standard', 'compat']) }),
 ]);
 export const resultInput = z.strictObject({
-  id, version: stableVersion, status: z.enum(deviceResults), message: z.string().max(1024).optional(),
+  id, version: updateVersion, status: z.enum(deviceResults), message: z.string().max(1024).optional(),
 });
 export const configureInput = z.strictObject({ intervalSeconds: intervalSeconds.nullable(), expectedRevision: revision });
-export const assignInput = z.strictObject({ version: stableVersion.nullable() });
-export const waveInput = z.strictObject({ serverIds: z.array(id).min(1).max(50), version: stableVersion.nullable() });
+export const assignInput = z.strictObject({ version: updateVersion.nullable() });
+export const waveInput = z.strictObject({ serverIds: z.array(id).min(1).max(50), version: updateVersion.nullable() });
 export const waveResponse = z.object({ waveId: id, serverIds: z.array(id) });
 export const operationHeader = z.object({ 'idempotency-key': z.string().max(80) });
 
-export const summaryResponse = z.object({ state: z.enum(states), version: reportedVersion.nullable(), lastSeen: timestamp.nullable() });
-export const targetResponse = z.object({ id, version: stableVersion });
+export const summaryResponse = z.object({ state: z.enum(states), version: reportedVersion.nullable(), lastSeen: timestamp.nullable(), previewUpdates: z.boolean() });
+export const targetResponse = z.object({ id, version: updateVersion });
 export const policyResponse = z.object({ update: targetResponse.nullable() });
 export const heartbeatResponse = policyResponse.extend({
   revision, intervalSeconds: intervalSeconds.nullable(), acceptsResourceSnapshot: z.literal(true),
   acceptsInventoryProfile: z.literal(true),
+  acceptsPreviewUpdates: z.literal(true).optional(),
   monitoring: monitoringPolicy.optional(),
 });
 export const detailResponse = summaryResponse.extend({
@@ -71,7 +73,7 @@ export const historyResponse = z.object({
   id: z.string(), serverId: id, recordId: id.nullable(), waveId: id.nullable(),
   kind: z.enum(['binding', 'config', 'update']), action: z.enum(['invite', 'enroll', 'revoke', 'replaceInvite', 'configure', 'assign', 'pause', ...deviceResults]),
   from: z.string().nullable(), to: z.string().nullable(), actorId: z.string(), at: timestamp,
-  version: stableVersion.nullable(), revision: revision.nullable(), intervalSeconds: intervalSeconds.nullable(),
+  version: updateVersion.nullable(), revision: revision.nullable(), intervalSeconds: intervalSeconds.nullable(),
 });
 export const historyMeta = z.object({ page: z.number().int(), pageSize: z.number().int(), total: z.number().int() });
 
