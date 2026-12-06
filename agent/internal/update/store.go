@@ -27,13 +27,15 @@ const (
 	maxArchiveBytes  = 64 << 20
 )
 
-// Store trusts a deployment-supplied Ed25519 key, never a key or URL from a
-// device policy. A non-official URL is accepted only for a loopback test server
-// with an explicitly supplied HTTP client. An empty URL means OfficialStoreURL.
+// Store trusts a build-supplied Ed25519 key, never a key or URL from device policy.
+// An empty PreviewURL selects the official stable channel. URL overrides the
+// official endpoint only for a loopback test server with an explicit client.
 type Store struct {
 	URL       string
 	Client    *http.Client
 	PublicKey ed25519.PublicKey
+	// PreviewURL is the build-fixed HTTPS base for explicitly assigned preview assets.
+	PreviewURL string
 }
 
 // Identity is the installed host and Agent build, not data from the release.
@@ -48,6 +50,7 @@ type releaseStore struct {
 	client           http.Client
 	key              ed25519.PublicKey
 	official         bool
+	preview          bool
 }
 
 type releaseTag struct {
@@ -84,6 +87,17 @@ func (s Store) open() (releaseStore, error) {
 	if len(s.PublicKey) != ed25519.PublicKeySize {
 		return releaseStore{}, errors.New("no trusted Agent release signing key")
 	}
+	if s.PreviewURL != "" {
+		base := strings.TrimSuffix(s.PreviewURL, "/")
+		u, err := url.Parse(base)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
+			u.Fragment != "" || strings.Contains(base, "#") || u.RawPath != "" || (u.Path != "" && path.Clean(u.Path) != u.Path) {
+			return releaseStore{}, errors.New("unsupported Agent preview release store URL")
+		}
+		r := releaseStore{assets: base, key: s.PublicKey, preview: true}
+		r.configureClient(s.Client)
+		return r, nil
+	}
 	base := s.URL
 	if base == "" {
 		base = OfficialStoreURL
@@ -98,12 +112,16 @@ func (s Store) open() (releaseStore, error) {
 		}
 		r.metadata = base
 	}
-	if s.Client != nil {
-		r.client = *s.Client
-	}
-	r.client.Jar = nil
-	r.client.CheckRedirect = r.checkRedirect
+	r.configureClient(s.Client)
 	return r, nil
+}
+
+func (s *releaseStore) configureClient(client *http.Client) {
+	if client != nil {
+		s.client = *client
+	}
+	s.client.Jar = nil
+	s.client.CheckRedirect = s.checkRedirect
 }
 
 func (s releaseStore) checkRedirect(req *http.Request, via []*http.Request) error {
@@ -164,6 +182,12 @@ func (s *releaseStore) read(ctx context.Context, address, accept string, limit i
 }
 
 func (s *releaseStore) resolve(ctx context.Context, target string) (string, error) {
+	if s.preview {
+		if !previewVersion(target) {
+			return "", errors.New("preview update requires an explicit X.Y.Z-rc.N target (N ≥ 1)")
+		}
+		return target, nil
+	}
 	const accept = "application/vnd.github+json"
 	if target != "" {
 		if !stableVersion(target) {
@@ -229,7 +253,11 @@ func (s *releaseStore) verify(ctx context.Context, version string, host Identity
 	if err != nil {
 		return release{}, err
 	}
-	if m.Schema != 1 || m.Channel != "stable" || m.Version != version || m.OS != host.OS || m.Arch != host.Arch || m.Build != host.Build {
+	channel := "stable"
+	if s.preview {
+		channel = "preview"
+	}
+	if m.Schema != 1 || m.Channel != channel || m.Version != version || m.OS != host.OS || m.Arch != host.Arch || m.Build != host.Build {
 		return release{}, errors.New("Agent release manifest target does not match this request and build")
 	}
 	kernel, _, _ := strings.Cut(host.Kernel, "-")
@@ -237,7 +265,12 @@ func (s *releaseStore) verify(ctx context.Context, version string, host Identity
 	if !stableVersion(kernel) || !stableVersion(m.MinKernel) || compareVersion(kernel, m.MinKernel) < 0 || m.ProtocolMin < 1 || m.ProtocolMax < m.ProtocolMin || host.Protocol < m.ProtocolMin || host.Protocol > m.ProtocolMax {
 		return release{}, errors.New("Agent release is incompatible with the kernel or device protocol")
 	}
-	out := release{archive: base + ".tar.gz", size: m.Size}
+	suffix := ".tar.gz"
+	if s.preview {
+		// 开发服务器可能把 .gz 后缀当成传输编码解压；测试源提供原始签名压缩包。
+		suffix = ".tgz"
+	}
+	out := release{archive: base + suffix, size: m.Size}
 	if m.Size < 1 || m.Size > maxArchiveBytes || len(m.SHA256) != hex.EncodedLen(len(out.digest)) || strings.ToLower(m.SHA256) != m.SHA256 {
 		return release{}, errors.New("invalid Agent release size or digest")
 	}
@@ -293,6 +326,11 @@ func stableVersion(v string) bool {
 		}
 	}
 	return true
+}
+
+func previewVersion(v string) bool {
+	base, rc, ok := strings.Cut(v, "-rc.")
+	return len(v) <= 96 && ok && rc != "0" && numericVersionPart(rc) && stableVersion(base)
 }
 
 func numericVersionPart(s string) bool {

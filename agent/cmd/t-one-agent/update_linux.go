@@ -13,6 +13,9 @@ import (
 )
 
 func (app application) controller(ctx context.Context) (update.Controller, error) {
+	if err := app.checkUpdateChannel(updaterName, nil); err != nil {
+		return update.Controller{}, err
+	}
 	kernel, err := command(ctx, "uname", "-r")
 	if err != nil {
 		return update.Controller{}, err
@@ -39,7 +42,7 @@ func (app application) checkHealth(ctx context.Context, expected string) error {
 				state, err := readJSON[runningState](app.paths.runtimeState())
 				exe, linkErr := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 				wanted := filepath.Join(app.paths.root, "versions", expected, "t-one-agent")
-				if err == nil && linkErr == nil && state.PID == pid && state.Version == expected && exe == wanted {
+				if err == nil && linkErr == nil && state.PID == pid && state.Version == expected && exe == wanted && state.PreviewUpdates == (app.previewReleaseURL != "") {
 					return nil
 				}
 			}

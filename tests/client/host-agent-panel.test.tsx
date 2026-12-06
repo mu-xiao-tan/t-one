@@ -99,13 +99,15 @@ async function renderAgent({ initial, route = '/detail', serverAccess = true, si
 }
 
 it('shows the last known heartbeat without implying a server outage or enabling writes for a viewer', async () => {
-  await renderAgent({ initial: state({ update: { id: 'op', version: '1.1.0', status: 'unknown', updatedAt: lastSeen, enabled: true } }) });
+  const lastProfile = '2026-12-02T11:57:00.000Z';
+  await renderAgent({ initial: state({ inventoryProfileReportedAt: lastProfile, update: { id: 'op', version: '1.1.0', status: 'unknown', updatedAt: lastSeen, enabled: true } }) });
   const panel = within(await screen.findByRole('region', { name: 'Host Agent' }));
   expect(panel.getByText('Heartbeat lost')).toBeVisible();
   expect(panel.getByText('Heartbeats have stopped. This does not mean the server is down.')).toBeVisible();
   expect(panel.getByText('1.0.0')).toBeVisible();
   expect(panel.getByText('Result unknown')).toBeVisible();
   expect(panel.getByText('Last heartbeat received').nextElementSibling?.firstElementChild).toHaveAttribute('datetime', lastSeen);
+  expect(panel.getByText('Last server inventory report').nextElementSibling?.firstElementChild).toHaveAttribute('datetime', lastProfile);
   expect(panel.queryByRole('button', { name: 'Revoke access' })).toBeNull();
   expect(panel.queryByRole('link', { name: 'Manage this Agent' })).toBeNull();
 });
@@ -253,7 +255,7 @@ it('validates input, sends a cleared override with its revision, and can pause t
   expect(await screen.findByText('The Agent has not confirmed the saved revision.')).toBeVisible();
   expect(await screen.findByText('No Agent activity has been recorded for this server.')).toBeVisible();
   const version = screen.getByRole('textbox', { name: 'Target version' });
-  await user.type(version, '1.2.3-beta.1');
+  await user.type(version, '1.2.3-rc.1');
   expect(screen.getByRole('button', { name: 'Set target version' })).toBeDisabled();
   await user.clear(version);
   await user.type(version, '1.2.3');
@@ -288,6 +290,69 @@ it('submits an update wave only for selected, scoped servers and shows the wave 
   expect(await screen.findByText('Wave wave-test-1 was recorded. Servers selected: 1. Check the result on each server.')).toBeVisible();
   expect(screen.getByRole('checkbox', { name: 'Include Linux A in the update wave' })).not.toBeChecked();
   expect(writes).toEqual([{ body: { serverIds: [id], version: '1.2.3' }, key: expect.stringMatching(/^\d{13}\.[0-9a-f-]+$/u) }]);
+});
+
+it('assigns an exact signed release candidate for a test Agent, not a stable or malformed version', async () => {
+  const user = userEvent.setup();
+  const writes: unknown[] = [];
+  await renderAgent({
+    initial: state({ state: 'online', previewUpdates: true, capabilities: { bind: false, configure: false, update: true, history: false } }),
+    route: `${settings}?server=${id}`,
+    locale: 'zh-CN',
+    respond: async (request, read, change) => {
+      if (request.method !== 'PUT' || !new URL(request.url).pathname.endsWith(`/${path}/update`)) return;
+      const input = await request.json() as { version: string };
+      writes.push(input);
+      change({ ...read(), update: { id: 'op', version: input.version, status: 'waiting', updatedAt: lastSeen, enabled: true } });
+      return Response.json({ data: read() });
+    },
+  });
+  const field = await screen.findByRole('textbox', { name: '目标版本' });
+  const assign = screen.getByRole('button', { name: '设置目标版本' });
+  expect(field).toHaveAccessibleDescription(/测试 Agent 不接收正式更新/u);
+  await user.type(field, '1.2.3');
+  expect(assign).toBeDisabled();
+  await user.type(field, '-rc.01');
+  expect(assign).toBeDisabled();
+  expect(writes).toEqual([]);
+  await user.clear(field);
+  await user.type(field, '1.2.3-rc.1');
+  await user.click(assign);
+  expect(await screen.findByText('等待更新')).toBeVisible();
+  expect(writes).toEqual([{ version: '1.2.3-rc.1' }]);
+});
+
+it('identifies test Agents and prevents mixed-channel wave assignment without preventing pause', async () => {
+  const user = userEvent.setup();
+  const writes: unknown[] = [];
+  await renderAgent({
+    initial: state({ canUpdate: true, previewUpdates: true, capabilities: { bind: false, configure: false, update: true, history: false } }),
+    route: settings,
+    respond: async (request, read) => {
+      const pathname = new URL(request.url).pathname;
+      if (request.method === 'GET' && pathname.endsWith('/hostAgents')) {
+        return Response.json({ data: { [id]: read(), [otherId]: state({ serverId: otherId, canUpdate: true, previewUpdates: false }) } });
+      }
+      if (request.method !== 'POST' || !pathname.endsWith('/hostAgents/updateWaves')) return;
+      writes.push(await request.json());
+      return Response.json({ data: { waveId: 'wave-rc', serverIds: [id] } });
+    },
+  });
+  expect(await screen.findByText('Test Agent · prerelease updates')).toBeVisible();
+  await user.click(screen.getByRole('checkbox', { name: 'Include Linux A in the update wave' }));
+  const field = screen.getByRole('textbox', { name: 'Target version' });
+  const assign = screen.getByRole('button', { name: 'Set target for selected servers' });
+  await user.type(field, '1.2.3-rc.1');
+  await user.click(screen.getByRole('checkbox', { name: 'Include Linux B in the update wave' }));
+  expect(field).toBeDisabled();
+  expect(field).toHaveAccessibleDescription(/Select either standard Agents or test Agents/u);
+  expect(assign).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Pause selected servers' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await user.click(screen.getByRole('checkbox', { name: 'Include Linux B in the update wave' }));
+  await user.click(assign);
+  expect(await screen.findByText('Wave wave-rc was recorded. Servers selected: 1. Check the result on each server.')).toBeVisible();
+  expect(writes).toEqual([{ serverIds: [id], version: '1.2.3-rc.1' }]);
 });
 
 const monitoringPath = `/${path}/monitoring`;
@@ -360,8 +425,81 @@ it('reads scoped monitoring history, selects samples across a gap, and distingui
   await user.click(await screen.findByRole('option', { name: 'Last 30 days' }));
   expect(await monitoring.findByText('No resource samples in this range.')).toBeVisible();
   expect(requests.filter((request) => request.includes(monitoringPath))).toEqual([
-    `GET /api${monitoringPath}?days=1`, `GET /api${monitoringPath}?days=7`, `GET /api${monitoringPath}?days=30`,
+    `GET /api${monitoringPath}?days=1&telemetry=catalog`, `GET /api${monitoringPath}?days=7&telemetry=catalog`, `GET /api${monitoringPath}?days=30&telemetry=catalog`,
   ]);
+});
+
+it('shows latest capacity totals and individual volumes and keeps each telemetry history source distinct', async () => {
+  const user = userEvent.setup();
+  const key = 'network:0123456789abcdef';
+  const ethernet = { id: '0123456789abcdef', name: 'Ethernet', rxBytes: 1024, txBytes: 0,
+    rxBytesPerSecond: 0, txBytesPerSecond: null, rxLinkBitsPerSecond: 1_000_000_000, txLinkBitsPerSecond: null };
+  const rootKey = 'volume:0123456789abcdef';
+  const totalKey = 'volume:total';
+  const volumes = [
+    { id: rootKey.slice(7), name: 'C:', totalBytes: 2048, usedBytes: 1024 },
+    { id: '1234567890abcdef', name: 'D:', totalBytes: 6144, usedBytes: 1024 },
+  ];
+  const fresh = { at: monitorEnd, receivedAt: monitorEnd, stale: false, revision: 3, resources: { cpuPercent: 20, memoryPercent: null, rootDiskPercent: null },
+    processes: { complete: true, cpu: [], memory: [], tracked: [] }, probes: [], telemetry: { load: null, interfaces: [ethernet], volumes, diskIo: [] } };
+  const data = { os: 'windows', windowEnd: monitorEnd, policy: monitorPolicy, live: fresh, historical: [], events: [] } satisfies MonitoringData;
+  const requests = await renderAgent({
+    initial: state({ os: 'windows', state: 'online', monitoringSupported: true }),
+    respond: (request) => {
+      const url = new URL(request.url);
+      if (!url.pathname.endsWith(monitoringPath)) return;
+      const selection = url.searchParams.get('telemetry');
+      const choices = selection === 'catalog' ? [
+        { key, name: 'Ethernet' }, { key: totalKey, name: totalKey }, { key: rootKey, name: 'C:' }, { key: 'disk:0123456789abcdef', name: 'Disk 0' },
+      ] : [];
+      const values = selection === key ? [1024, null, null, null, null, null]
+        : selection === totalKey ? [37.5, 3072, 8192] : selection === rootKey ? [75, 1536, 2048] : [];
+      const points = values.length ? [{ at: monitorEnd - 60_000, spanSeconds: 60,
+        metrics: values.map((value) => value === null ? null : { avg: value, min: value, max: value, count: 1 }) }] : [];
+      const live = url.searchParams.get('days') === '7' ? { ...fresh, telemetry: { ...fresh.telemetry, volumes: [] } } : fresh;
+      return Response.json({ data: { ...data, live, telemetryHistory: { choices, points } } });
+    },
+  });
+  const latest = within(await screen.findByRole('region', { name: 'Latest monitoring report' }));
+  expect(latest.getByText('Windows CPU utilization').nextElementSibling).toHaveTextContent('20%');
+  expect(latest.getByText('Measured receive rate').nextElementSibling).toHaveTextContent('0 B/s');
+  expect(latest.getByText('Measured send rate').nextElementSibling).toHaveTextContent('Unknown');
+  expect(latest.getByText('Received since counter start').nextElementSibling).toHaveTextContent('1 KiB');
+  expect(latest.getByText('Reported receive link speed').nextElementSibling).toHaveTextContent('1 Gbit/s');
+  expect(latest.getByText(/Linux load averages do not apply to Windows/u)).toBeVisible();
+  const total = within(latest.getByText('Reported volume total').closest('li')!);
+  expect(total.getByText('Used space').nextElementSibling).toHaveTextContent('2 KiB');
+  expect(total.getByText('Total capacity').nextElementSibling).toHaveTextContent('8 KiB');
+  expect(total.getByText('Used capacity (%)').nextElementSibling).toHaveTextContent('25%');
+  expect(within(latest.getByText('C:').closest('li')!).getByText('Used capacity (%)').nextElementSibling).toHaveTextContent('50%');
+  expect(within(latest.getByText('D:').closest('li')!).getByText('Total capacity').nextElementSibling).toHaveTextContent('6 KiB');
+  const trends = within(screen.getByRole('region', { name: 'Host telemetry trends' }));
+  const graph = await trends.findByRole('img', { name: 'Interface: Ethernet' });
+  expect(within(graph.closest('figure')!).getByText('Avg 1 KiB/s · Min 1 KiB/s · Max 1 KiB/s')).toBeVisible();
+  const source = trends.getByRole('combobox', { name: 'Metric source' });
+  await user.click(source);
+  await user.click(await screen.findByRole('option', { name: 'Reported volume total' }));
+  const totalGraph = await trends.findByRole('img', { name: 'Reported volume total' });
+  expect(within(totalGraph.closest('figure')!).getByText('Avg 3 KiB · Min 3 KiB · Max 3 KiB')).toBeVisible();
+  expect(trends.getByText('Avg 37.5% · Min 37.5% · Max 37.5%')).toBeVisible();
+  await user.click(source);
+  await user.click(await screen.findByRole('option', { name: 'Volume: C:' }));
+  const volumeGraph = await trends.findByRole('img', { name: 'Volume: C:' });
+  expect(within(volumeGraph.closest('figure')!).getByText('Avg 1.5 KiB · Min 1.5 KiB · Max 1.5 KiB')).toBeVisible();
+  expect(trends.getByText('Avg 75% · Min 75% · Max 75%')).toBeVisible();
+  await user.click(source);
+  await user.click(await screen.findByRole('option', { name: 'Disk: Disk 0' }));
+  expect(await trends.findByText('No readings for this metric source in the selected period.')).toBeVisible();
+  expect(trends.queryByRole('img', { name: 'Interface: Ethernet' })).not.toBeInTheDocument();
+  expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=disk%3A0123456789abcdef`);
+  expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=volume%3Atotal`);
+  expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=volume%3A0123456789abcdef`);
+
+  await user.click(screen.getByRole('combobox', { name: 'History range' }));
+  await user.click(await screen.findByRole('option', { name: 'Last 7 days' }));
+  const volumesHeading = await screen.findByRole('heading', { name: 'Volume capacity' });
+  await waitFor(() => expect(volumesHeading.nextElementSibling).toHaveTextContent('No readings available.'));
+  expect(within(screen.getByRole('region', { name: 'Latest monitoring report' })).queryByText('Reported volume total')).not.toBeInTheDocument();
 });
 
 it('saves a scoped policy without fabricating an Agent acknowledgement', async () => {

@@ -11,10 +11,18 @@ import { inventoryPath, recordName, useInventoryAccess, type InventoryList } fro
 type RelatedKind = 'deployments' | 'dockers';
 const previewSize = 5;
 
-export function ServerResources({ id }: { readonly id: string }) {
-  const { t } = useTranslation();
+// eslint-disable-next-line react-refresh/only-export-components -- the drawer and its related panel share these permissions.
+export function useServerResourceAccess() {
   const deployments = useRelatedView('deployments');
   const dockers = useRelatedView('dockers');
+  return { deployments, dockers };
+}
+
+export function ServerResources({ id, access: { deployments, dockers } }: {
+  readonly id: string;
+  readonly access: Readonly<Record<RelatedKind, boolean>>;
+}) {
+  const { t } = useTranslation();
   if (!deployments && !dockers) return null;
   return <section className='flex flex-col gap-4 border-t pt-4'>
     <h3 className='text-base font-medium'>{t('inventory.related')}</h3>

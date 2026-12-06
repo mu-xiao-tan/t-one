@@ -284,6 +284,9 @@ func (app application) installWindows(ctx context.Context) error {
 		}
 	}
 	return update.WithWindowsInstallLock(app.paths.root, func() error {
+		if err := app.checkUpdateChannel(updaterName, func(marker string) error { return winhost.EnsureDir(marker, winhost.Private) }); err != nil {
+			return err
+		}
 		self, err := os.Executable()
 		if err != nil {
 			return err

@@ -105,6 +105,7 @@ test('enrolls at most once, invalidates replaced, expired and revoked invitation
   expect(await definitions.json()).toMatchObject({ data: expect.arrayContaining([
     { description: expect.objectContaining({ key: 'hostAgentBinding', initial: 'invited' }), parameters: {}, diagram: expect.any(String) },
     { description: expect.objectContaining({ key: 'hostAgentUpdate', initial: 'waiting' }), parameters: {}, diagram: expect.any(String) },
+    { description: expect.objectContaining({ key: 'agentDockerUpdate', initial: 'waiting' }), parameters: {}, diagram: expect.stringContaining('waiting') },
   ]) });
   expect(await (await admin.fetch('/hostAgentWorkflows/executions?pageSize=1')).json()).toMatchObject({ data: expect.any(Array), meta: { page: 1, pageSize: 1, total: 9 } });
 });
@@ -161,12 +162,14 @@ test('uses both ordinary inventory scope and each management scope; device crede
     const result = await ordinary.fetch(`${path(a)}/${suffix}`, method === 'GET' ? undefined : browserRequest({}, method));
     expect(result.status).toBe(403);
   }
+  expect((await ordinary.fetch(`${path(b)}/update`, browserRequest({ version: '2.0.0-rc.1' }, 'PUT'))).status).toBe(403);
+  expect((await ordinary.fetch('/hostAgents/updateWaves', browserRequest({ serverIds: [b], version: '2.0.0-rc.1' }))).status).toBe(403);
   const credential = await enroll(request, (await createInvite(ordinary, a)).token);
   expect((await request('/hostAgents/v1/heartbeat', deviceRequest(ping(), credential))).status).toBe(200);
   const list = await ordinary.fetch(`/hostAgents?serverIds=${a},${b},${c}`);
   expect(await list.json()).toEqual({ data: {
-    [a]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false },
-    [b]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false },
+    [a]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false, previewUpdates: false },
+    [b]: { state: 'online', version: '1.0.0', lastSeen: expect.any(String), canUpdate: false, previewUpdates: false },
   } });
   expect((await request(path(a), { headers: { Authorization: `Bearer ${credential}` } })).status).toBe(401);
   expect((await request(`/inventory/servers/${a}`, { headers: { Authorization: `Bearer ${credential}` } })).status).toBe(401);
@@ -179,7 +182,7 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   const id = await createServer(admin, 'Agent configuration');
   const credential = await enroll(request, (await createInvite(admin, id)).token);
   const beat = (body: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest(body, credential));
-  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, monitoring: defaultMonitoringPolicy } });
+  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   const put = (body: unknown) => admin.fetch(`${path(id)}/config`, browserRequest(body, 'PUT'));
   expect((await put({ intervalSeconds: 4, expectedRevision: 0 })).status).toBe(400);
   expect((await put({ intervalSeconds: 3601, expectedRevision: 0 })).status).toBe(400);
@@ -192,14 +195,93 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online' } });
   await reason(await beat(ping(1, 30)), 400, 'HOST_AGENT_INVALID_ACK');
   await reason(await beat(ping(2, 5)), 400, 'HOST_AGENT_INVALID_ACK');
-  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true, monitoring: defaultMonitoringPolicy } });
+  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   await age20Seconds();
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect((await beat(ping(0, 30, '0.9.0'))).status).toBe(200);
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect(await (await put({ intervalSeconds: null, expectedRevision: 1 })).json()).toMatchObject({ data: { config: { revision: 2, intervalSeconds: null, appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
-  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, monitoring: defaultMonitoringPolicy } });
+  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online', config: { revision: 2, appliedRevision: 2, effectiveIntervalSeconds: 45 } } });
+});
+
+test('replaces complete IP sets only while server inventory synchronization is enabled', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Agent inventory');
+  const otherId = await createServer(admin, 'Another server');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const ledgerPath = `/inventory/servers/${id}`;
+  const write = async (values: Record<string, unknown>) => admin.fetch(ledgerPath, browserRequest({ values }, 'PATCH'));
+  const ledger = async (serverPath = ledgerPath) => {
+    const response = await admin.fetch(serverPath);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const profile = {
+    addresses: { publicIps: ['2001:4860:4860:0:0:0:0:8888', '9.9.9.9'], privateIps: ['fd00::3', '10.0.0.3'] },
+    cpu: 12, memoryBytes: 8_500_000_000, systemDiskBytes: 128_000_000_000, os: 'Debian GNU/Linux 13', architecture: 'amd64', kernel: '6.12.1',
+  };
+  const beat = (inventoryProfile: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), inventoryProfile }, credential));
+  expect((await write({ publicIps: ['8.8.8.8', '1.1.1.1'], privateIps: ['10.0.0.2'], bandwidth: 100, disk: 256, notes: '手工备注' })).status).toBe(200);
+  expect((await beat(profile)).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: { agentInventorySync: false, publicIps: ['8.8.8.8', '1.1.1.1'], privateIps: ['10.0.0.2'], agentNotes: null } });
+  expect((await write({ agentNotes: 'not a device report' })).status).toBe(403);
+
+  expect((await write({ agentInventorySync: true })).status).toBe(200);
+  expect((await beat(profile)).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: {
+    publicIps: ['2001:4860:4860::8888', '9.9.9.9'], privateIps: ['10.0.0.3', 'fd00::3'], cpu: 12, memory: 8.5, disk: 256,
+    os: 'Debian GNU/Linux 13', agentNotes: 'Architecture: amd64\nKernel: 6.12.1', bandwidth: 100, notes: '手工备注',
+  } });
+  expect(await ledger(`/inventory/servers/${otherId}`)).toMatchObject({ data: { cpu: null, agentNotes: null } });
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { inventoryProfileReportedAt: expect.any(String) } });
+
+  const { addresses: _addresses, ...withoutAddresses } = profile;
+  expect((await beat({ ...withoutAddresses, cpu: 16 })).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: { publicIps: ['2001:4860:4860::8888', '9.9.9.9'], cpu: 16 } });
+  expect((await beat({ ...profile, addresses: { publicIps: [], privateIps: [] } })).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: { publicIps: [], privateIps: [], cpu: 12 } });
+  expect((await write({ agentInventorySync: false })).status).toBe(200);
+  expect((await beat(profile)).status).toBe(200);
+  expect(await ledger()).toMatchObject({ data: { agentInventorySync: false, publicIps: [], privateIps: [] } });
+});
+
+test('uses one fresh volume snapshot for the inventory total and notes without replacing them with legacy or backfilled disk data', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Multi-volume inventory');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const ledger = `/inventory/servers/${id}`;
+  const write = (values: Record<string, unknown>) => admin.fetch(ledger, browserRequest({ values }, 'PATCH'));
+  const beat = (kernel: string) => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), inventoryProfile: {
+    cpu: 2, architecture: 'amd64', os: 'Test Linux', kernel, systemDiskBytes: 40e9,
+  } }, credential));
+  const volumes = [
+    { id: '1111111111111111', name: '/', totalBytes: 40e9, usedBytes: 20e9 },
+    { id: '2222222222222222', name: '/data', totalBytes: 60e9, usedBytes: 15e9 },
+  ];
+  const now = Date.now();
+  const report = (at: number, reportVolumes: typeof volumes) => request('/hostAgents/v1/monitoring', deviceRequest({
+    id: randomUUID(), samples: [], live: { at, revision: 0, resources: null, probes: [],
+      processes: { complete: true, cpu: [], memory: [], tracked: [] },
+      telemetry: { load: null, volumes: reportVolumes, interfaces: [], diskIo: [] } },
+  }, credential));
+  const read = async () => (await admin.fetch(ledger)).json();
+  expect((await write({ disk: 200 })).status).toBe(200);
+  expect((await beat('6.12.1')).status).toBe(200);
+  expect((await report(now - 4, volumes)).status).toBe(200);
+  expect(await read()).toMatchObject({ data: { disk: 200, agentNotes: null } });
+
+  expect((await write({ agentInventorySync: true })).status).toBe(200);
+  expect((await beat('6.12.1')).status).toBe(200);
+  expect(await read()).toMatchObject({ data: { disk: 200 } });
+  expect((await report(now - 2, volumes)).status).toBe(200);
+  expect(await read()).toMatchObject({ data: { disk: 100, agentNotes: 'Architecture: amd64\nKernel: 6.12.1\n\n/  20 / 40 GB\n/data  15 / 60 GB' } });
+  expect((await beat('6.12.2')).status).toBe(200);
+  expect((await report(now - 3, volumes.slice(0, 1))).status).toBe(200);
+  expect((await report(now - 1, [])).status).toBe(200);
+  expect(await read()).toMatchObject({ data: { disk: 100, agentNotes: 'Architecture: amd64\nKernel: 6.12.2\n\n/  20 / 40 GB\n/data  15 / 60 GB' } });
+  const list = await admin.fetch('/inventory/servers?q=Multi-volume');
+  expect(await list.json()).toMatchObject({ data: [{ id, disk: 100 }] });
 });
 
 test('acknowledges monitoring replays only for the device and keeps backfill out of current state', async ({ testApp, request }) => {
@@ -265,6 +347,94 @@ test('compacts minute values into weighted ten-minute history and expires old da
   expect(await db.query().selectFrom('infraHostMonitorSamples').where('serverId', '=', id).exists()).toBe(false);
   await compactMonitoring(db, now + 31 * day);
   expect(await (await admin.fetch(`${path(id)}/monitoring?days=30`)).json()).toMatchObject({ data: { historical: [] } });
+});
+
+test('keeps expanded minute history separate from latest data and compacts only valid dimension values', async ({ app, testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Linux extended telemetry');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const options = (body: unknown) => deviceRequest(body, credential);
+  expect(await (await request('/hostAgents/v1/heartbeat', options(ping()))).json()).toMatchObject({ data: { monitoring: { telemetryVersion: 1 } } });
+  const now = Date.now();
+  const at = Math.floor((now - 3_600_000) / 600_000) * 600_000;
+  const key = 'network:1234567890abcdef';
+  const ethernet = { id: key.slice(8), name: 'eth0', rxBytes: 65_536, txBytes: 0,
+    rxBytesPerSecond: 0, txBytesPerSecond: null, rxLinkBitsPerSecond: 1_000_000_000, txLinkBitsPerSecond: 1_000_000_000 };
+  const root = { id: '1234567890abcdef', name: '/', totalBytes: 100, usedBytes: 100 };
+  const storage = { id: '0123456789abcdef', name: '/data', totalBytes: 300, usedBytes: 0 };
+  const telemetry = { load: { one: 1, five: 2, fifteen: 3 }, volumes: [root, storage],
+    interfaces: [ethernet], diskIo: [{ id: '1234567890abcdef', name: 'sda', readBytesPerSecond: null, writeBytesPerSecond: 3 }] };
+  const resources = { cpuPercent: 20, memoryPercent: 21, rootDiskPercent: 25 };
+  const send = (body: unknown) => request('/hostAgents/v1/monitoring', options(body));
+  const latest = { at: now, revision: 0, resources, telemetry, processes: { complete: true, cpu: [], memory: [], tracked: [] }, probes: [] };
+  const historyAt = (index: number) => at + 60_000 * index;
+  const volumes = [telemetry.volumes, [], [{ ...root, usedBytes: 0 }, { ...storage, usedBytes: 100 }]];
+  const batch = { id: randomUUID(), live: latest, samples: [0, null, 30].map((rate, i) => ({ at: historyAt(i), ...resources,
+    telemetry: { ...telemetry, volumes: volumes[i], interfaces: [{ ...ethernet, rxBytesPerSecond: rate }] } })) };
+  expect((await send({ ...batch, samples: [{ at, ...resources, telemetry: { ...telemetry, interfaces: [ethernet, ethernet] } }] })).status).toBe(400);
+  expect((await send({ ...batch, samples: [{ at, ...resources, telemetry: { ...telemetry, volumes: [{ ...root, usedBytes: 101 }] } }] })).status).toBe(400);
+  expect((await send(batch)).status).toBe(200);
+  expect((await send(batch)).status).toBe(200);
+  await reason(await send({ ...batch, samples: batch.samples.slice(1) }), 409, 'HOST_AGENT_MONITORING_BATCH_MISMATCH');
+  const read = (query: string, days = 30) => admin.fetch(`${path(id)}/monitoring?days=${days}&telemetry=${encodeURIComponent(query)}`);
+  const totalKey = 'volume:total';
+  const rootKey = 'volume:1234567890abcdef';
+  const liveAndCatalog = await read('catalog');
+  expect(liveAndCatalog.status).toBe(200);
+  expect(await liveAndCatalog.json()).toMatchObject({ data: { os: 'linux', live: { telemetry, stale: false }, telemetryHistory: { points: [], choices: expect.arrayContaining([
+    { key, name: 'eth0' }, { key: rootKey, name: '/' }, { key: 'volume:0123456789abcdef', name: '/data' },
+    { key: totalKey, name: totalKey }, { key: 'disk:1234567890abcdef', name: 'sda' }, { key: 'load', name: 'load' },
+  ]) } } });
+  const fixed = (value: number) => ({ avg: value, min: value, max: value, count: 3 });
+  const point = { at, spanSeconds: 600, metrics: [{ avg: 15, min: 0, max: 30, count: 2 }, null, fixed(65_536), fixed(0), fixed(1_000_000_000), fixed(1_000_000_000)] };
+  expect(await (await read(key)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [point] }, historical: [{ at, cpu: { avg: 20, count: 3 } }] } });
+  const capacityPoint = (time: number, spanSeconds: number, count: number) => ({ at: time, spanSeconds, metrics: [
+    { avg: 25, min: 25, max: 25, count }, { avg: 100, min: 100, max: 100, count }, { avg: 400, min: 400, max: 400, count },
+    null, null, null,
+  ] });
+  expect(await (await read(totalKey, 1)).json()).toMatchObject({ data: { telemetryHistory: {
+    choices: [], points: [capacityPoint(at, 60, 1), capacityPoint(historyAt(2), 60, 1)],
+  } } });
+  const totalPoint = capacityPoint(at, 600, 2);
+  expect(await (await read(totalKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [totalPoint] } } });
+  const rootPoint = { at, spanSeconds: 600, metrics: [
+    { avg: 50, min: 0, max: 100, count: 2 }, { avg: 50, min: 0, max: 100, count: 2 }, { avg: 100, min: 100, max: 100, count: 2 },
+    null, null, null,
+  ] };
+  expect(await (await read(rootKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [rootPoint] } } });
+  const db = app.container.resolve(databaseManagerToken);
+  await compactMonitoring(db, now + 8 * 86_400_000);
+  expect(await (await read(key)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [point] } } });
+  expect(await (await read(totalKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [totalPoint] } } });
+  expect(await (await read(rootKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [rootPoint] } } });
+  expect(await db.query().selectFrom('infraHostTelemetrySamples').where('serverId', '=', id).exists()).toBe(false);
+  expect(await (await read('catalog')).json()).toMatchObject({ data: { telemetryHistory: { choices: expect.arrayContaining([{ key: totalKey, name: totalKey }]) } } });
+
+  const dimensions = Array.from({ length: 8 }, (_, i) => ({ id: i.toString(16).padStart(16, '0'), name: `local-${i}` }));
+  const fullTelemetry = {
+    load: telemetry.load,
+    volumes: dimensions.map((dimension) => ({ ...dimension, totalBytes: 400, usedBytes: 0 })),
+    interfaces: dimensions.map((dimension) => ({ ...ethernet, ...dimension })),
+    diskIo: dimensions.map((dimension) => ({ ...dimension, readBytesPerSecond: null, writeBytesPerSecond: null })),
+  };
+  const fullSample = { at: Math.floor(now / 60_000) * 60_000 - 60_000, ...resources, telemetry: fullTelemetry };
+  expect((await send({ id: randomUUID(), samples: [fullSample] })).status).toBe(200);
+  const fullCatalog = (await (await read('catalog')).json()).data.telemetryHistory.choices;
+  expect(fullCatalog).toHaveLength(26);
+  expect(fullCatalog).toEqual(expect.arrayContaining([
+    { key: 'load', name: 'load' }, { key: totalKey, name: totalKey },
+    ...['volume', 'network', 'disk'].flatMap((kind) => dimensions.map(({ id, name }) => ({ key: `${kind}:${id}`, name }))),
+  ]));
+  expect(await (await read(totalKey, 1)).json()).toMatchObject({ data: { telemetryHistory: { points: [{
+    at: fullSample.at, spanSeconds: 60, metrics: [
+      { avg: 0, min: 0, max: 0, count: 1 }, { avg: 0, min: 0, max: 0, count: 1 }, { avg: 3200, min: 3200, max: 3200, count: 1 },
+      null, null, null,
+    ],
+  }] } } });
+
+  await compactMonitoring(db, now + 31 * 86_400_000);
+  expect(await (await read(key)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [] } } });
+  expect(await (await read(totalKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [] } } });
 });
 
 test('keeps only the latest accepted resource snapshot and ages it independently of liveness', async ({ app, testApp, request }) => {
@@ -382,13 +552,15 @@ test('negotiates Windows monitoring after heartbeat and reads history and live p
   const resources = { cpuPercent: 11, memoryPercent: 22, rootDiskPercent: 33 };
   const tracked = [{ name: 'notepad.exe', state: 'running' }];
   const probes = [{ url: 'https://example.com/', status: 200, durationMs: 50, error: null }];
-  const batch = { id: randomUUID(), samples: [{ at: Math.floor(at / 60_000) * 60_000, ...resources }],
-    live: { at, revision: 1, resources, processes: { complete: true, tracked, cpu: [], memory: [] }, probes } };
+  const telemetry = { load: { one: 1, five: 2, fifteen: 3 }, volumes: [], interfaces: [], diskIo: [] };
+  const batch = { id: randomUUID(), samples: [{ at: Math.floor(at / 60_000) * 60_000, ...resources, telemetry }],
+    live: { at, revision: 1, resources, processes: { complete: true, tracked, cpu: [], memory: [] }, probes, telemetry } };
   expect((await request('/hostAgents/v1/monitoring', deviceRequest(batch, credential))).status).toBe(200);
   expect(await (await admin.fetch(monitoring)).json()).toMatchObject({ data: {
-    live: { resources, processes: { tracked }, probes, stale: false },
+    os: 'windows', live: { resources, processes: { tracked }, probes, stale: false, telemetry: { ...telemetry, load: null } },
     historical: [{ cpu: { avg: 11, count: 1 }, memory: { avg: 22 }, disk: { avg: 33 } }],
   } });
+  expect(await (await admin.fetch(`${monitoring}?telemetry=load`)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [] } } });
 });
 
 test('scopes update offers and results to the selected device, records replay once, and does not confuse policy reads with heartbeats', async ({ testApp, request }) => {
@@ -398,7 +570,7 @@ test('scopes update offers and results to the selected device, records replay on
   const credA = await enroll(request, (await createInvite(admin, a)).token);
   const credB = await enroll(request, (await createInvite(admin, b)).token);
   const plan = (version: string | null) => admin.fetch(`${path(a)}/update`, browserRequest({ version }, 'PUT'));
-  expect((await plan('2.0.0-rc.1')).status).toBe(400);
+  await reason(await plan('2.0.0-rc.1'), 400, 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED');
   expect((await plan('https://other.example')).status).toBe(400);
   expect((await (await plan('2.0.0')).json()).data.update).toMatchObject({ version: '2.0.0', status: 'waiting', enabled: true });
   const getPolicy = (credential: string) => request('/hostAgents/v1/policy', deviceRequest(undefined, credential));
@@ -423,7 +595,7 @@ test('scopes update offers and results to the selected device, records replay on
   const events = await (await admin.fetch(`${path(a)}/history`)).text();
   expect(events).not.toContain('Untrusted device message');
   expect(history.parse(JSON.parse(events)).data.filter(({ kind }) => kind === 'update').map(({ action }) => action)).toEqual(['succeeded', 'pendingStart', 'pause', 'updating', 'assign']);
-  expect((await request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), extra: 'x'.repeat(5_000) }, credA))).status).toBe(413);
+  expect((await request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), extra: 'x'.repeat(16_384) }, credA))).status).toBe(413);
 });
 
 test('acknowledges a late download failure without changing a paused update or blocking its replacement', async ({ testApp, request }) => {
@@ -481,4 +653,99 @@ test('applies a selected update wave atomically and preserves its first receipt'
   expect(offerA.id).not.toBe(offerB.id);
   expect(await (await admin.fetch(path(a))).json()).toMatchObject({ data: { update: { id: offerA.id, waveId: wave.waveId } } });
   expect(await (await admin.fetch(path(b))).json()).toMatchObject({ data: { update: { id: offerB.id, waveId: wave.waveId } } });
+});
+
+test('isolates signed update targets by the latest accepted heartbeat capability, not the reported version', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Preview update channel');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const rc = '2.0.0-rc.2';
+  const current = (revision = 0, interval = 30) => ping(revision, interval, '2.0.0-rc.1');
+  const beat = (body: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest(body, credential));
+  const assign = (version: string | null) => admin.fetch(`${path(id)}/update`, browserRequest({ version }, 'PUT'));
+  const policy = () => request('/hostAgents/v1/policy', deviceRequest(undefined, credential));
+  const offerShape = z.object({ data: z.object({ update: z.object({ id: z.string(), version: z.literal(rc) }) }) });
+
+  expect(await (await beat(current())).json()).toMatchObject({ data: { acceptsPreviewUpdates: true, update: null } });
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { version: '2.0.0-rc.1', previewUpdates: false } });
+  await reason(await assign(rc), 400, 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED');
+  expect((await assign('2.0.0')).status).toBe(200);
+  expect(await (await policy()).json()).toMatchObject({ data: { update: { version: '2.0.0' } } });
+
+  const config = await admin.fetch(`${path(id)}/config`, browserRequest({ intervalSeconds: 45, expectedRevision: 0 }, 'PUT'));
+  expect(config.status).toBe(200);
+  expect((await beat({ ...current(1, 45), previewUpdates: 'true' })).status).toBe(400);
+  expect(await (await beat({ ...current(1, 45), previewUpdates: true })).json()).toMatchObject({ data: { update: null } });
+  expect(await (await admin.fetch(`/hostAgents?serverIds=${id}`)).json()).toMatchObject({ data: { [id]: { canUpdate: true, previewUpdates: true } } });
+  await reason(await assign('2.0.1'), 400, 'HOST_AGENT_STABLE_UPDATES_REQUIRED');
+  for (const invalid of ['2.0.0-rc.0', '2.0.0-rc.01', '2.0.0-rc.1+build', '2.0.0-beta.1']) {
+    expect((await assign(invalid)).status).toBe(400);
+  }
+  const assignment = await assign(rc);
+  expect(assignment.status).toBe(200);
+  expect(await assignment.json()).toMatchObject({ data: { previewUpdates: true, update: { version: rc, status: 'waiting' } } });
+  const offer = offerShape.parse(await (await policy()).json()).data.update;
+
+  expect(await (await beat(current())).json()).toMatchObject({ data: { update: null } });
+  expect(await (await policy()).json()).toEqual({ data: { update: offer } });
+  expect(await (await beat(current(1, 45))).json()).toMatchObject({ data: { update: null } });
+  expect(await (await policy()).json()).toEqual({ data: { update: null } });
+  expect(await (await admin.fetch(`/hostAgents?serverIds=${id}`)).json()).toMatchObject({ data: { [id]: { canUpdate: true, previewUpdates: false } } });
+  expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { previewUpdates: false, update: { ...offer, status: 'waiting' } } });
+  await reason(await assign(rc), 400, 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED');
+  const result = (status: string) => request('/hostAgents/v1/updateResult', deviceRequest({ ...offer, status }, credential));
+  await reason(await result('updating'), 409, 'HOST_AGENT_RESULT_CONFLICT');
+
+  expect(await (await beat({ ...current(1, 45), previewUpdates: true })).json()).toMatchObject({ data: { update: offer } });
+  expect((await result('updating')).status).toBe(200);
+  expect(await (await beat(current(1, 45))).json()).toMatchObject({ data: { update: null } });
+  expect((await assign(null)).status).toBe(200);
+  for (const stage of ['pendingStart', 'succeeded', 'succeeded', 'updating']) {
+    expect((await result(stage)).status).toBe(200);
+  }
+  expect(await (await admin.fetch(`${path(id)}/history`)).json()).toMatchObject({ data: [
+    { action: 'succeeded', version: rc }, { action: 'pendingStart', version: rc }, { action: 'pause', version: rc }, { action: 'updating', version: rc },
+    { action: 'assign', version: rc }, { action: 'pause', version: '2.0.0' }, { action: 'configure' },
+    { action: 'assign', version: '2.0.0' }, { action: 'enroll' }, { action: 'invite' },
+  ] });
+});
+
+test('rolls back a mixed update wave without altering prior targets or including unselected test Agents', async ({ app, testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const a = await createServer(admin, 'Wave one');
+  const b = await createServer(admin, 'Wave two');
+  const [preview, stable] = [a, b].sort();
+  const unselected = await createServer(admin, 'Wave three');
+  const previewCredential = await enroll(request, (await createInvite(admin, preview)).token);
+  const stableCredential = await enroll(request, (await createInvite(admin, stable)).token);
+  const otherCredential = await enroll(request, (await createInvite(admin, unselected)).token);
+  const assign = (version: string) => admin.fetch('/hostAgents/updateWaves', browserRequest({ serverIds: [stable, preview], version }));
+  const beat = (credential: string, previewUpdates: boolean) => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), previewUpdates }, credential));
+  const policy = (credential: string) => request('/hostAgents/v1/policy', deviceRequest(undefined, credential));
+  const rc = '2.0.0-rc.2';
+  const waves = app.container.resolve(databaseManagerToken).repository('infraHostAgentWaves');
+  const previousWaves = await waves.count();
+
+  expect((await beat(previewCredential, true)).status).toBe(200);
+  expect((await beat(stableCredential, false)).status).toBe(200);
+  expect((await beat(otherCredential, true)).status).toBe(200);
+  const original = await admin.fetch(`${path(preview)}/update`, browserRequest({ version: '2.0.0-rc.1' }, 'PUT'));
+  expect(original.status).toBe(200);
+  const originalPolicy = await (await policy(previewCredential)).json();
+  expect(originalPolicy).toMatchObject({ data: { update: { version: '2.0.0-rc.1' } } });
+
+  await reason(await assign(rc), 400, 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED');
+  await reason(await assign('2.0.0'), 400, 'HOST_AGENT_STABLE_UPDATES_REQUIRED');
+  expect(await waves.count()).toBe(previousWaves);
+  expect(await (await policy(previewCredential)).json()).toEqual(originalPolicy);
+  expect(await (await policy(stableCredential)).json()).toEqual({ data: { update: null } });
+
+  expect((await beat(stableCredential, true)).status).toBe(200);
+  const applied = await assign(rc);
+  expect(applied.status).toBe(200);
+  expect(await applied.json()).toMatchObject({ data: { serverIds: [preview, stable] } });
+  expect(await waves.count()).toBe(previousWaves + 1);
+  expect(await (await policy(previewCredential)).json()).toMatchObject({ data: { update: { version: rc } } });
+  expect(await (await policy(stableCredential)).json()).toMatchObject({ data: { update: { version: rc } } });
+  expect(await (await policy(otherCredential)).json()).toEqual({ data: { update: null } });
 });

@@ -55,6 +55,7 @@ export const basicDataTables = {
       disk: number,
       bandwidth: number,
       os: text,
+      agentNotes: text.optional(),
       managementUrl: text,
       openedAt: date.nullable(),
       ...expiry,

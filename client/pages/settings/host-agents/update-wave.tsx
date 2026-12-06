@@ -7,8 +7,9 @@ import { Button } from '#components/ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from '#components/ui/field';
 import { Input } from '#components/ui/input';
 import { announceDataChange } from '#hooks/use-data-changes';
+import { agentUpdateChannel } from '../../../../shared/host-agent-update.js';
 import { usePageLeave } from '../../../routing/route-leave-boundary.js';
-import { hostAgentPath, stableAgentVersion, type WithData } from '../../host-agents/model.js';
+import { hostAgentPath, type WithData } from '../../host-agents/model.js';
 import { mutationError } from '../../host-agents/mutation.js';
 import { ConfirmAction } from '../shared.js';
 
@@ -24,9 +25,10 @@ interface WaveResult {
 
 const path = 'hostAgents/updateWaves';
 
-export function UpdateWaveForm({ selected, invalidSelection, onClear }: {
+export function UpdateWaveForm({ selected, invalidSelection, channel, onClear }: {
   readonly selected: readonly string[];
   readonly invalidSelection: boolean;
+  readonly channel: 'preview' | 'stable' | 'mixed';
   readonly onClear: () => void;
 }) {
   const { t } = useTranslation();
@@ -40,7 +42,8 @@ export function UpdateWaveForm({ selected, invalidSelection, onClear }: {
   const [attempt, setAttempt] = useState<WaveInput>();
   const [pause, setPause] = useState<WaveInput>();
   const id = useId();
-  const valid = stableAgentVersion.test(version.trim());
+  const valid = agentUpdateChannel(version.trim()) === channel;
+  const invalid = Boolean(version && !valid && channel !== 'mixed');
   const recover = submission.pending ? attempt : undefined;
   const count = recover?.serverIds.length ?? selected.length;
   const errorKey = mutationError(error, submission.pending);
@@ -86,13 +89,13 @@ export function UpdateWaveForm({ selected, invalidSelection, onClear }: {
         </div> : null}
         {submission.pending && !recover ? <p className='text-sm text-muted-foreground'>{t('hostAgents.errors.original')}</p> : null}
         {recover ? <PendingButton type='submit' size='sm' busy={submission.submitting}>{t('hostAgents.retrySubmission')}</PendingButton> : <>
-          <Field data-invalid={Boolean(version && !valid) || undefined}>
+          <Field data-invalid={invalid || undefined}>
             <FieldLabel htmlFor={id}>{t('hostAgents.update.version')}</FieldLabel>
             <Input id={id} className='w-full sm:max-w-xs' type='text' autoComplete='off' spellCheck={false} maxLength={64} value={version}
-              disabled={submission.submitting} onChange={(event) => setVersion(event.currentTarget.value)}
-              aria-invalid={Boolean(version && !valid)} aria-describedby={`${id}-hint${version && !valid ? ` ${id}-error` : ''}`} />
-            <FieldDescription id={`${id}-hint`}>{t('hostAgents.update.hint')}</FieldDescription>
-            {version && !valid ? <FieldError id={`${id}-error`}>{t('hostAgents.update.invalid')}</FieldError> : null}
+              disabled={submission.submitting || channel === 'mixed'} onChange={(event) => setVersion(event.currentTarget.value)}
+              aria-invalid={invalid} aria-describedby={`${id}-hint${invalid ? ` ${id}-error` : ''}`} />
+            <FieldDescription id={`${id}-hint`}>{t(channel === 'mixed' ? 'hostAgents.wave.mixedChannels' : channel === 'preview' ? 'hostAgents.update.previewHint' : 'hostAgents.update.hint')}</FieldDescription>
+            {invalid ? <FieldError id={`${id}-error`}>{t(channel === 'preview' ? 'hostAgents.update.previewInvalid' : 'hostAgents.update.invalid')}</FieldError> : null}
           </Field>
           <div className='flex flex-wrap gap-2'>
             <PendingButton type='submit' size='sm' busy={submission.submitting} disabled={!selected.length || invalidSelection || !valid}>{t('hostAgents.wave.assign')}</PendingButton>

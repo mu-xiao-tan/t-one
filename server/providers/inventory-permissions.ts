@@ -38,6 +38,7 @@ export default class InventoryPermissions extends ServiceProvider<Application> {
       const { collection, fields } = inventory[kind];
       const title = localized(kind === 'providers' ? 'serviceProviders.title' : `inventory.${kind}.title`);
       const scalars = fields.filter((field) => !field.target).map(({ key }) => key);
+      const writableScalars = fields.filter((field) => !field.target && !field.agentManaged).map(({ key }) => key);
       const relations = fields.filter((field) => field.target);
       const read = defineDatabasePermission((permission) => permission.collection(collection).title(title).read((fields) => {
         let node = fields.fields('id', 'createdAt', 'updatedAt', ...scalars);
@@ -49,12 +50,12 @@ export default class InventoryPermissions extends ServiceProvider<Application> {
         return node;
       }));
       const create = read.create((fields) => {
-        let node = fields.fields('id', 'createdAt', 'updatedAt', ...scalars);
+        let node = fields.fields('id', 'createdAt', 'updatedAt', ...writableScalars);
         for (const { key } of relations) node = node.relation(key, (edge) => edge.connect());
         return node;
       });
       const update = read.update((fields) => {
-        let node = fields.fields('updatedAt', ...scalars);
+        let node = fields.fields('updatedAt', ...writableScalars);
         for (const { key, multiple, required } of relations) {
           node = node.relation(key, (edge) => multiple ? edge.set() : required ? edge.connect() : edge.connect().disconnect());
         }

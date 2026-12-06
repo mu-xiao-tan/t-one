@@ -49,7 +49,7 @@ type Controller struct {
 
 type Request struct {
 	ID      string // empty for a purely local update
-	Version string // empty resolves the latest stable Agent release for local requests
+	Version string // empty resolves the latest stable release; preview always requires a target
 }
 
 type Result struct {
@@ -68,7 +68,10 @@ type journal struct {
 }
 
 func (j journal) valid() bool {
-	if !stableVersion(j.Result.Version) || !requestID(j.Result.ID) || len(j.Result.Message) > 1024 {
+	if !(stableVersion(j.Result.Version) || previewVersion(j.Result.Version)) || !requestID(j.Result.ID) || len(j.Result.Message) > 1024 {
+		return false
+	}
+	if previewVersion(j.Result.Version) && j.Previous != "" && !previewVersion(j.Previous) {
 		return false
 	}
 	switch j.Phase {
@@ -116,7 +119,7 @@ func (c Controller) Check(ctx context.Context, target string) (string, error) {
 // repeat automatic attempts for the most recent failed target. A manual request
 // (empty ID) may retry a failed target after local investigation.
 func (c Controller) Apply(ctx context.Context, req Request) (Result, error) {
-	if !requestID(req.ID) || (req.Version != "" && !stableVersion(req.Version)) || (req.ID != "" && req.Version == "") {
+	if !requestID(req.ID) || (req.ID != "" && req.Version == "") || c.validateTarget(req.Version) != nil {
 		return Result{}, errors.New("invalid Agent update request")
 	}
 	return c.withLock(func(l layout, j *journal) (Result, error) {
@@ -213,11 +216,25 @@ type selectedRelease struct {
 	release release
 }
 
-func (c Controller) selectRelease(ctx context.Context, target, current string) (selectedRelease, string, error) {
-	if target != "" {
-		if !stableVersion(target) {
-			return selectedRelease{}, "", errors.New("update target must be a stable SemVer version")
+func (c Controller) validateTarget(target string) error {
+	if c.Store.PreviewURL != "" {
+		if !previewVersion(target) {
+			return errors.New("preview update requires an explicit X.Y.Z-rc.N target (N ≥ 1)")
 		}
+	} else if target != "" && !stableVersion(target) {
+		return errors.New("update target must be a stable SemVer version")
+	}
+	return nil
+}
+
+func (c Controller) selectRelease(ctx context.Context, target, current string) (selectedRelease, string, error) {
+	if err := c.validateTarget(target); err != nil {
+		return selectedRelease{}, "", err
+	}
+	if c.Store.PreviewURL != "" && !previewVersion(current) {
+		return selectedRelease{}, "", errors.New("preview update requires an installed preview RC")
+	}
+	if target != "" {
 		if compareVersion(target, current) < 0 {
 			return selectedRelease{}, "", errors.New("Agent downgrade is not permitted")
 		}
@@ -256,6 +273,9 @@ func (c Controller) withLock(work func(layout, *journal) (Result, error)) (Resul
 	j, err := l.load()
 	if err != nil {
 		return Result{}, err
+	}
+	if j.Phase != "" && previewVersion(j.Result.Version) != (c.Store.PreviewURL != "") {
+		return Result{}, errors.New("Agent update journal belongs to a different release channel")
 	}
 	return work(l, &j)
 }

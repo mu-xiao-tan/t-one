@@ -107,3 +107,79 @@ describeMigration('202612040005_create_host_agent_monitoring', {
     expect(await connection.repository('infraHostAgentBindings').findOne({ filter: { id: existingBinding.id } })).toMatchObject(existingBinding);
   },
 });
+
+describeMigration('202612060001_add_host_agent_inventory_profile', {
+  sources,
+  async before({ connection }) {
+    await connection.query.insertInto('infraServers').values(server).execute();
+    await connection.repository('infraHostAgentBindings').createOne({ values: existingBinding });
+    await connection.query.insertInto('infraHostAgentTargets').values({ serverId: server.id, bindingId: existingBinding.id }).execute();
+    await connection.repository('infraHostAgentUpdates').createOne({ values: existingUpdate });
+  },
+  async up({ connection }) {
+    expect(await connection.repository('infraServers').findOne({ filter: { id: server.id } })).toMatchObject({
+      id: server.id, name: server.name, agentInventorySync: false, agentNotes: null,
+    });
+    expect(await connection.repository('infraHostAgentBindings').findOne({ filter: { id: existingBinding.id } })).toMatchObject({
+      ...existingBinding, inventoryProfileReportedAt: null,
+    });
+  },
+  async down({ connection, expectCollection }) {
+    await expectCollection('infraServers').not.toHaveField('agentInventorySync');
+    await expectCollection('infraServers').not.toHaveField('agentNotes');
+    await expectCollection('infraHostAgentBindings').not.toHaveField('inventoryProfileReportedAt');
+    expect(await connection.repository('infraHostAgentTargets').findOne({ filter: { serverId: server.id } })).toMatchObject({ bindingId: existingBinding.id });
+    expect(await connection.repository('infraHostAgentUpdates').findOne({ filter: { id: existingUpdate.id } })).toMatchObject(existingUpdate);
+  },
+});
+
+const legacyMinute = { serverId: server.id, bindingId: existingBinding.id, at: 1_700_000_040_000,
+  cpuPercent: 0, memoryPercent: null, rootDiskPercent: 41 };
+
+describeMigration('202612060003_extend_host_monitoring', {
+  sources,
+  async before({ connection }) {
+    await connection.query.insertInto('infraServers').values(server).execute();
+    await connection.repository('infraHostAgentBindings').createOne({ values: existingBinding });
+    await connection.query.insertInto('infraHostMonitorSamples').values(legacyMinute).execute();
+  },
+  async up({ connection, expectCollection }) {
+    await expectCollection('infraHostTelemetrySamples').toHaveField('values', { type: 'json', nullable: false });
+    await expectCollection('infraHostTelemetrySamples').toHaveIndex(['bindingId', 'key', 'at']);
+    await expectCollection('infraHostTelemetryRollups').toHaveField('metrics', { type: 'json', nullable: false });
+    const samples = connection.repository('infraHostTelemetrySamples');
+    const { serverId, bindingId, at } = legacyMinute;
+    const values = { serverId, bindingId, at, label: 'eth0', key: 'network:0123456789abcdef', values: [0, null, 1024, 0, null, null] };
+    await samples.createOne({ values });
+    await expect(samples.createOne({ values })).rejects.toThrow();
+    const sample = await samples.findOne({ filter: { bindingId, at, key: values.key } });
+    expect(sample && { ...sample, at: Number(sample.at) }).toMatchObject(values);
+  },
+  async down({ connection, expectCollection }) {
+    await expectCollection('infraHostTelemetrySamples').not.toExist();
+    await expectCollection('infraHostTelemetryRollups').not.toExist();
+    const sample = await connection.query.selectFrom('infraHostMonitorSamples').selectAll().executeTakeFirst();
+    expect(sample && { ...sample, at: Number(sample.at) }).toMatchObject(legacyMinute);
+  },
+});
+
+describeMigration('202612060005_add_host_agent_preview_updates', {
+  sources,
+  async before({ connection }) {
+    await connection.query.insertInto('infraServers').values(server).execute();
+    await connection.repository('infraHostAgentBindings').createOne({ values: existingBinding });
+    await connection.query.insertInto('infraHostAgentTargets').values({ serverId: server.id, bindingId: existingBinding.id }).execute();
+    await connection.repository('infraHostAgentUpdates').createOne({ values: existingUpdate });
+  },
+  async up({ connection, expectCollection }) {
+    await expectCollection('infraHostAgentBindings').toHaveField('previewUpdates', { type: 'boolean', nullable: false });
+    expect(await connection.repository('infraHostAgentBindings').findOne({ filter: { id: existingBinding.id } })).toMatchObject({
+      ...existingBinding, previewUpdates: false,
+    });
+  },
+  async down({ connection, expectCollection }) {
+    await expectCollection('infraHostAgentBindings').not.toHaveField('previewUpdates');
+    expect(await connection.repository('infraHostAgentTargets').findOne({ filter: { serverId: server.id } })).toMatchObject({ bindingId: existingBinding.id });
+    expect(await connection.repository('infraHostAgentUpdates').findOne({ filter: { id: existingUpdate.id } })).toMatchObject(existingUpdate);
+  },
+});

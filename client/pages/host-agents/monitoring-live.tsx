@@ -4,12 +4,14 @@ import { StatusBadge } from '#components/status-badge';
 import type { AgentConnection } from './model.js';
 import { monitoringMetrics, type MonitoringLive, type MonitoringPolicy, type MonitoringProbe, type MonitoringProcess } from './monitoring-model.js';
 import { AgentStamp } from './status.js';
+import { LatestHostTelemetry } from './telemetry-live.js';
 
-export function MonitoringLatest({ live, policy, connection, refreshFailed }: {
+export function MonitoringLatest({ live, policy, connection, refreshFailed, windows = false }: {
   readonly live: MonitoringLive | null;
   readonly policy: MonitoringPolicy;
   readonly connection: AgentConnection;
   readonly refreshFailed: boolean;
+  readonly windows?: boolean;
 }) {
   const { t } = useTranslation();
   const headingId = useId();
@@ -37,7 +39,8 @@ export function MonitoringLatest({ live, policy, connection, refreshFailed }: {
             </div>
           </dl>
           {live.revision !== policy.revision ? <p className='text-sm text-muted-foreground'>{t('hostAgents.monitoring.previousPolicy')}</p> : null}
-          <LiveResources resources={live.resources} />
+          <LiveResources resources={live.resources} windows={windows} />
+          <LatestHostTelemetry telemetry={live.telemetry} windows={windows} stale={stale} />
         </>
       ) : !pending ? <p className='text-sm text-muted-foreground'>{t('hostAgents.monitoring.noReport')}</p> : null}
       <div className='grid min-w-0 gap-3 md:grid-cols-2'>
@@ -57,7 +60,7 @@ export function MonitoringLatest({ live, policy, connection, refreshFailed }: {
   );
 }
 
-function LiveResources({ resources }: { readonly resources: MonitoringLive['resources'] }) {
+function LiveResources({ resources, windows }: { readonly resources: MonitoringLive['resources']; readonly windows: boolean }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 2 });
@@ -67,7 +70,7 @@ function LiveResources({ resources }: { readonly resources: MonitoringLive['reso
         ['cpu', resources?.cpuPercent], ['memory', resources?.memoryPercent], ['disk', resources?.rootDiskPercent],
       ] as const).map(([metric, value]) => (
         <div key={metric} className='min-w-0 rounded-md border p-3'>
-          <dt className='text-muted-foreground'>{t(monitoringMetrics[metric])}</dt>
+          <dt className='text-muted-foreground'>{t(windows && metric === 'cpu' ? 'agentTelemetry.windowsCpu' : monitoringMetrics[metric])}</dt>
           <dd className='font-medium tabular-nums'>{value == null ? t('hostAgents.monitoring.unknown') : percent.format(value / 100)}</dd>
         </div>
       ))}

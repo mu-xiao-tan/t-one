@@ -6,6 +6,8 @@ import inventoryWorkbook from './inventory-workbook.js';
 import inventoryReminders from './inventory-reminders.js';
 import dataBackup from './data-backup.js';
 import hostAgents from './host-agents.js';
+import agentChecks from './agent-checks.js';
+import agentDocker from './agent-docker.js';
 
 const routes: readonly AppRouteContribution<Application>[] = [
   serviceProviders,
@@ -14,6 +16,8 @@ const routes: readonly AppRouteContribution<Application>[] = [
   inventoryReminders,
   dataBackup,
   hostAgents,
+  agentChecks,
+  agentDocker,
 ];
 
 export default routes;

@@ -50,6 +50,8 @@ export function mutationError(error: unknown, pending = false, config = false) {
   if (error instanceof PendingSubmissionError) return 'hostAgents.errors.original';
   if (error instanceof ApiClientError) {
     if (error.reason === 'OPERATION_EXPIRED') return 'inventory.errors.expired';
+    if (error.reason === 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED') return 'hostAgents.errors.previewUpdatesRequired';
+    if (error.reason === 'HOST_AGENT_STABLE_UPDATES_REQUIRED') return 'hostAgents.errors.stableUpdatesRequired';
     if (error.status === 401) return 'listFeedback.unauthenticated';
     if (error.status === 403) return 'inventory.errors.forbidden';
     if (error.status === 404) return 'inventory.errors.notFound';

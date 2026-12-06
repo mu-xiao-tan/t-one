@@ -4,8 +4,9 @@ import { PendingButton } from '#components/pending-button';
 import { Button } from '#components/ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from '#components/ui/field';
 import { Input } from '#components/ui/input';
+import { agentUpdateChannel } from '../../../shared/host-agent-update.js';
 import { usePageLeave } from '../../routing/route-leave-boundary.js';
-import { stableAgentVersion, type HostAgent } from './model.js';
+import type { HostAgent } from './model.js';
 import { mutationError, useAgentMutation } from './mutation.js';
 
 function intervalValue(text: string) {
@@ -82,7 +83,9 @@ export function UpdateForm({ agent }: { readonly agent: HostAgent }) {
   const activeTarget = agent.update?.enabled ? agent.update.version : '';
   const input = draft ?? activeTarget;
   const version = input.trim();
-  const valid = stableAgentVersion.test(version);
+  const preview = agent.previewUpdates === true;
+  const valid = agentUpdateChannel(version) === (preview ? 'preview' : 'stable');
+  const invalid = Boolean(input && !valid);
   const error = mutationError(save.error, save.pending);
   usePageLeave(draft !== undefined && input !== activeTarget || Boolean(save.pending && save.attempt), save.busy);
 
@@ -97,13 +100,13 @@ export function UpdateForm({ agent }: { readonly agent: HostAgent }) {
       else if (valid && (version !== activeTarget || save.pending)) void submit(version);
     }}>
       <h4 className='text-sm font-semibold'>{t('hostAgents.update.title')}</h4>
-      <Field data-invalid={Boolean(input && !valid) || undefined}>
+      <Field data-invalid={invalid || undefined}>
         <FieldLabel htmlFor={id}>{t('hostAgents.update.version')}</FieldLabel>
         <Input id={id} type='text' maxLength={64} autoComplete='off' spellCheck={false} className='w-full sm:max-w-xs' value={input}
           onChange={(event) => setDraft(event.currentTarget.value)} disabled={save.busy || Boolean(save.pending && save.attempt)}
-          aria-invalid={Boolean(input && !valid)} aria-describedby={`${id}-hint${input && !valid ? ` ${id}-error` : ''}`} />
-        <FieldDescription id={`${id}-hint`}>{t('hostAgents.update.hint')}</FieldDescription>
-        {input && !valid ? <FieldError id={`${id}-error`}>{t('hostAgents.update.invalid')}</FieldError> : null}
+          aria-invalid={invalid} aria-describedby={`${id}-hint${invalid ? ` ${id}-error` : ''}`} />
+        <FieldDescription id={`${id}-hint`}>{t(preview ? 'hostAgents.update.previewHint' : 'hostAgents.update.hint')}</FieldDescription>
+        {invalid ? <FieldError id={`${id}-error`}>{t(preview ? 'hostAgents.update.previewInvalid' : 'hostAgents.update.invalid')}</FieldError> : null}
       </Field>
       {save.pending && !save.attempt ? <p className='text-sm text-muted-foreground'>{t('hostAgents.errors.original')}</p> : null}
       {error ? <p role='alert' className='text-sm text-destructive'>{t(error)}</p> : null}

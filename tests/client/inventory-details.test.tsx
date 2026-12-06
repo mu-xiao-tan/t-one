@@ -3,35 +3,59 @@ import { AuthenticationProvider, authenticationClientToken } from '@nocobase/app
 import { AuthorizationClient, authorizationClientToken } from '@nocobase/app-plugin-authorization/client';
 import { answerApi, renderWithApp } from '@nocobase/app-testing/client';
 import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router';
 import { expect, it } from 'vitest';
 import enUS from '../../client/locales/en-US.js';
 import InventoryDetails from '../../client/pages/inventory/detail.js';
+import type { HostAgent } from '../../client/pages/host-agents/model.js';
+import type { MonitoringData } from '../../client/pages/host-agents/monitoring-model.js';
+import { NewServerDeployment } from '../../client/pages/inventory/editor.js';
+import InventoryOperation from '../../client/pages/inventory/operations.js';
+import { InventoryFieldsProvider } from '../../client/pages/inventory/permissions.js';
 import { providerThumbnail } from '../fixtures/provider-logo.js';
 
 const id = 'ab8aacaa-4a5d-4893-8910-bbcae26c590b';
 const providerRoute = '/service-providers';
 const externalLogo = 'https://cdn.example.test/logo.svg';
 
-async function renderDetail(route: string, kind: 'providers' | 'servers', record: Record<string, unknown>) {
+interface DetailFixture {
+  readonly child?: string;
+  readonly search?: string;
+  readonly permissions?: readonly { resource: { type: 'page' | 'composite' | 'settings'; id: string }; actions: readonly string[] }[];
+  readonly data?: Readonly<Record<string, unknown>>;
+}
+
+async function renderDetail(route: string, kind: 'providers' | 'servers', record: Record<string, unknown>, fixture: DetailFixture = {}) {
   const resourceId = kind === 'providers' ? 'infraBook.serviceProviders' : 'infraBook.servers';
   const requests: string[] = [];
   await renderWithApp(
     <AuthenticationProvider>
       <Routes>
-        <Route path={`${route}/:id`} element={<InventoryDetails />} />
+        <Route path={`${route}/:id`} element={<InventoryFieldsProvider kind={kind}><InventoryDetails /></InventoryFieldsProvider>}>
+          {kind === 'servers' ? <>
+            <Route path='maintenance' element={<InventoryOperation />} />
+            <Route path='deployments/new' element={<NewServerDeployment />} />
+          </> : null}
+        </Route>
       </Routes>
     </AuthenticationProvider>,
     {
-      route: `${route}/${id}`,
+      route: `${route}/${id}${fixture.child ?? ''}${fixture.search ?? ''}`,
       namespace: 't-one',
       namespaces: { 't-one': enUS },
       fetch: answerApi(({ method, path }) => {
         requests.push(path);
         if (method === 'GET' && path === 'authorization/permissions') {
-          return { data: { unrestricted: false, permissions: [{ resource: { type: 'composite', id: resourceId }, actions: ['view'] }] } };
+          return { data: { unrestricted: false, permissions: [
+            { resource: { type: 'composite', id: resourceId }, actions: ['view'] },
+            ...(fixture.permissions ?? []),
+          ] } };
         }
         if (method === 'GET' && path === `inventory/${kind}/${id}`) return { data: { id, ...record } };
+        if (method === 'GET' && path === `inventory/${kind}/formFields`) return { data: { view: [], create: [], edit: ['notes'], batchEdit: [], sort: [] } };
+        if (method === 'GET' && path === 'inventory/deployments/formFields') return { data: { view: [], create: ['subdomain', 'domain', 'server'], edit: [], batchEdit: [], sort: [] } };
+        if (method === 'GET' && fixture.data && Object.hasOwn(fixture.data, path)) return fixture.data[path];
         return new Response(null, { status: 404 });
       }),
       services: (app) => {
@@ -85,17 +109,145 @@ it('does not turn an unsupported internal logo path into a source link or image 
   expect(basic.queryByText(internal)).toBeNull();
 });
 
-it('shows only returned fields, retaining named sections for a sparse server record', async () => {
+it('shows only returned field groups and shows their fields only on the selected server tab', async () => {
+  const user = userEvent.setup();
   const requests = await renderDetail('/servers', 'servers', {
     name: 'Restricted Server', managementUrl: null, expiresAt: '2000-01-01',
-  });
+  }, { permissions: [{ resource: { type: 'composite', id: 'infraBook.deployments' }, actions: ['view'] }] });
   const dialog = within(await screen.findByRole('dialog', { name: 'Restricted Server' }));
-  expect(dialog.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)).toEqual(['General', 'Access', 'Renewal']);
-  expect(within(dialog.getByRole('region', { name: 'Access' })).getByText('—')).toBeVisible();
-  expect(within(dialog.getByRole('region', { name: 'Renewal' })).getByText('Expired')).toBeVisible();
-  expect(dialog.queryByText('Price')).toBeNull();
-  expect(dialog.queryByText('Related domains')).toBeNull();
-  expect(dialog.queryByText('Notes')).toBeNull();
-  expect(dialog.queryByText('Updated')).toBeNull();
-  expect(requests.filter((path) => path.startsWith('inventory/'))).toEqual([`inventory/servers/${id}`]);
+  expect(dialog.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['General', 'Access', 'Renewal', 'Agent connection', 'Monitoring']);
+  expect(dialog.getByRole('tab', { selected: true })).toHaveTextContent('General');
+  expect(dialog.queryByText('Management URL')).not.toBeInTheDocument();
+  expect(dialog.queryByText('Expiry date')).not.toBeInTheDocument();
+
+  await user.click(dialog.getByRole('tab', { name: 'Access' }));
+  expect(within(dialog.getByRole('tabpanel', { name: 'Access' })).getByText('—')).toBeVisible();
+  await user.click(dialog.getByRole('tab', { name: 'Renewal' }));
+  const renewal = within(dialog.getByRole('tabpanel', { name: 'Renewal' }));
+  expect(renewal.getByText('Expired')).toBeVisible();
+  expect(renewal.queryByText('Price')).not.toBeInTheDocument();
+  expect(dialog.queryByText('Related domains')).not.toBeInTheDocument();
+  expect(dialog.queryByText('Notes')).not.toBeInTheDocument();
+  expect(dialog.queryByText('Updated')).not.toBeInTheDocument();
+  expect(requests.filter((path) => !['authorization/permissions', 'inventory/servers/formFields'].includes(path))).toEqual([`inventory/servers/${id}`]);
+});
+
+it('defers related, maintenance and Agent reads until their tabs are selected', async () => {
+  const user = userEvent.setup();
+  const serverPath = `inventory/servers/${id}`;
+  const agentPath = `hostAgents/${id}`;
+  const agent: HostAgent = {
+    serverId: id, state: 'online', version: '1.2.3', lastSeen: null, inviteExpiresAt: null, os: 'linux', arch: 'amd64', build: 'standard',
+    config: { revision: 1, intervalSeconds: null, appliedRevision: 1, effectiveIntervalSeconds: 30 }, update: null, monitoringSupported: true,
+    capabilities: { bind: false, configure: false, update: false, history: false },
+  };
+  const monitoring: MonitoringData = {
+    windowEnd: Date.UTC(2026, 11, 2), os: 'linux', live: null, historical: [], events: [],
+    policy: { revision: 1, processNames: [], probeUrls: [], thresholds: { cpu: null, memory: null, disk: null }, notify: false },
+  };
+  const lists = [
+    'inventory/servers/choices/domains', 'inventory/deployments', 'inventory/dockers', `${serverPath}/maintenance`, agentPath, `${agentPath}/monitoring`,
+  ];
+  const requests = await renderDetail('/servers', 'servers', { name: 'Monitored Server', notes: null, domains: ['domain-1'] }, {
+    permissions: [
+      { resource: { type: 'page', id: 'infraBook.deployments' }, actions: ['access'] },
+      { resource: { type: 'composite', id: 'infraBook.deployments' }, actions: ['view'] },
+      { resource: { type: 'page', id: 'infraBook.dockers' }, actions: ['access'] },
+    ],
+    data: {
+      'inventory/servers/choices/domains': { data: [{ id: 'domain-1', label: 'main.example.test' }], meta: { total: 1 } },
+      'inventory/deployments': { data: [{ id: 'deployment-1', subdomain: 'console' }], meta: { total: 1 } },
+      [`${serverPath}/maintenance`]: { data: [], meta: { total: 0 } },
+      [agentPath]: { data: agent },
+      [`${agentPath}/monitoring`]: { data: monitoring },
+    },
+  });
+  const dialog = within(await screen.findByRole('dialog', { name: 'Monitored Server' }));
+  const reads = () => requests.filter((path) => lists.includes(path));
+  expect(reads()).toEqual([]);
+
+  await user.click(dialog.getByRole('tab', { name: 'Relations' }));
+  const related = within(dialog.getByRole('tabpanel', { name: 'Relations' }));
+  expect(await related.findByText('main.example.test')).toBeVisible();
+  expect(await related.findByText('console')).toBeVisible();
+  expect(related.queryByRole('region', { name: 'Docker inventory' })).not.toBeInTheDocument();
+  expect(related.queryByRole('button', { name: 'New deployment' })).not.toBeInTheDocument();
+  expect(reads().sort()).toEqual(['inventory/deployments', 'inventory/servers/choices/domains']);
+
+  await user.click(dialog.getByRole('tab', { name: 'Maintenance' }));
+  const maintenance = within(dialog.getByRole('tabpanel', { name: 'Maintenance' }));
+  expect(await maintenance.findByText('No manual maintenance records yet.')).toBeVisible();
+  expect(maintenance.queryByRole('button', { name: 'Record maintenance' })).not.toBeInTheDocument();
+  expect(reads()).toContain(`${serverPath}/maintenance`);
+
+  await user.click(dialog.getByRole('tab', { name: 'Agent connection' }));
+  const connection = within(dialog.getByRole('tabpanel', { name: 'Agent connection' }));
+  expect(await connection.findByText('1.2.3')).toBeVisible();
+  expect(connection.queryByRole('button', { name: 'Revoke access' })).not.toBeInTheDocument();
+  expect(reads()).toContain(agentPath);
+  expect(reads()).not.toContain(`${agentPath}/monitoring`);
+
+  await user.click(dialog.getByRole('tab', { name: 'Monitoring' }));
+  const metrics = within(dialog.getByRole('tabpanel', { name: 'Monitoring' }));
+  expect(await metrics.findByText('No resource samples in this range.')).toBeVisible();
+  expect(metrics.queryByText('Agent version')).not.toBeInTheDocument();
+  expect(reads()).toContain(`${agentPath}/monitoring`);
+});
+
+it('opens the related panel behind a directly linked deployment form and keeps the tab on close', async () => {
+  const user = userEvent.setup();
+  await renderDetail('/servers', 'servers', { name: 'Linked Server' }, {
+    child: '/deployments/new', search: '?q=linked',
+    permissions: [
+      { resource: { type: 'page', id: 'infraBook.deployments' }, actions: ['access'] },
+      { resource: { type: 'composite', id: 'infraBook.deployments' }, actions: ['view', 'create'] },
+    ],
+    data: {
+      'inventory/deployments': { data: [], meta: { total: 0 } },
+      'inventory/deployments/choices/server': { data: [{ id, label: 'Linked Server' }], meta: { total: 1 } },
+    },
+  });
+  expect(await screen.findByRole('button', { name: 'Server', exact: true })).toBeDisabled();
+  const editor = within(screen.getByRole('dialog', { name: 'New deployment' }));
+  await user.click(editor.getByRole('button', { name: 'Cancel' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Linked Server' }));
+  expect(dialog.getByRole('tab', { selected: true })).toHaveTextContent('Relations');
+  const panel = within(dialog.getByRole('tabpanel', { name: 'Relations' }));
+  expect(await panel.findByText('No domain deployments yet.')).toBeVisible();
+  expect(panel.getByRole('button', { name: 'New deployment' })).toHaveAttribute('href', `/servers/${id}/deployments/new?q=linked`);
+});
+
+it('retains the maintenance tab when closing its dialog launched from the tab or by direct URL', async () => {
+  const user = userEvent.setup();
+  const path = `inventory/servers/${id}/maintenance`;
+  const requests = await renderDetail('/servers', 'servers', { name: 'Maintained Server', notes: null, allowedActions: { edit: true } }, {
+    child: '/maintenance',
+    permissions: [{ resource: { type: 'composite', id: 'infraBook.servers' }, actions: ['view', 'edit'] }],
+    data: { [path]: { data: [], meta: { total: 0 } } },
+  });
+  expect(await screen.findByRole('textbox', { name: 'Summary' })).toBeVisible();
+  const editor = within(screen.getByRole('dialog', { name: 'Manual maintenance' }));
+  await user.click(editor.getByRole('button', { name: 'Cancel' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Maintained Server' }));
+  expect(dialog.getByRole('tab', { selected: true })).toHaveTextContent('Maintenance');
+  const panel = within(dialog.getByRole('tabpanel', { name: 'Maintenance' }));
+  expect(await panel.findByText('No manual maintenance records yet.')).toBeVisible();
+  expect(requests).toContain(path);
+  await user.click(await panel.findByRole('button', { name: 'Record maintenance' }));
+  expect(await screen.findByRole('textbox', { name: 'Summary' })).toBeVisible();
+  const reopened = within(screen.getByRole('dialog', { name: 'Manual maintenance' }));
+  await user.click(reopened.getByRole('button', { name: 'Cancel' }));
+  expect(await dialog.findByRole('tab', { name: 'Maintenance', selected: true })).toBeVisible();
+});
+
+it('shows the used/total hint only on the Configuration tab with reported volume notes', async () => {
+  const user = userEvent.setup();
+  await renderDetail('/servers', 'servers', { name: 'Windows Server', agentNotes: 'Windows\n\nC:\\  22.76 / 25.77 GB' });
+  const dialog = within(await screen.findByRole('dialog', { name: 'Windows Server' }));
+  const hint = 'Disk volumes: used space / total capacity.';
+  expect(dialog.queryByText(hint)).not.toBeInTheDocument();
+  await user.click(dialog.getByRole('tab', { name: 'Configuration' }));
+  const panel = within(dialog.getByRole('tabpanel', { name: 'Configuration' }));
+  expect(panel.getByText(/C:\\\s+22\.76 \/ 25\.77 GB/u)).toBeVisible();
+  expect(panel.getByText(hint)).toBeVisible();
 });

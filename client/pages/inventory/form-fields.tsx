@@ -26,7 +26,8 @@ export function InventoryInput({ kind, field, value, onChange, disabled, error, 
   const { t } = useTranslation();
   const id = useId();
   const label = t(`inventory.fields.${kind}.${field.key}`);
-  const hint = field.key === 'notes' || field.key === 'account' ? 'notesHint' : field.type === 'ips' ? 'ipsHint' : field.key === 'command' || field.key === 'compose' ? 'dockerHint' : undefined;
+  const hint = field.key === 'agentInventorySync' ? 'agentInventorySyncHint'
+    : field.key === 'notes' || field.key === 'account' ? 'notesHint' : field.type === 'ips' ? 'ipsHint' : field.key === 'command' || field.key === 'compose' ? 'dockerHint' : undefined;
   const text = typeof value === 'string' ? value : '';
   if (kind === 'providers' && field.key === 'logoUrl' && onLogoCropChange) {
     return <ProviderLogoField id={id} label={label} value={text} disabled={disabled} error={error} onChange={onChange} onCropChange={onLogoCropChange} />;
@@ -48,7 +49,7 @@ export function InventoryInput({ kind, field, value, onChange, disabled, error, 
     case 'boolean':
       input = (
         <Select value={value === true ? 'yes' : 'no'} disabled={disabled} onValueChange={(choice) => onChange(choice === 'yes')}>
-          <SelectTrigger className='w-full' id={id} data-field-path={field.key}><SelectValue>{value === true ? t('inventory.yes') : t('inventory.no')}</SelectValue></SelectTrigger>
+          <SelectTrigger className='w-full' id={id} data-field-path={field.key} aria-describedby={props['aria-describedby']}><SelectValue>{value === true ? t('inventory.yes') : t('inventory.no')}</SelectValue></SelectTrigger>
           <SelectContent alignItemWithTrigger={false}>
             <SelectItem value='yes'>{t('inventory.yes')}</SelectItem>
             <SelectItem value='no'>{t('inventory.no')}</SelectItem>

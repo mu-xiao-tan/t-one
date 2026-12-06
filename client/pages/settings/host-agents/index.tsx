@@ -63,6 +63,8 @@ function ServersOverview() {
   const selectionKey = args.toString();
   const selected = waveAccess.can && selection?.key === selectionKey ? selection.ids : [];
   const invalidSelection = selected.length > 0 && !selected.every((id) => summaries?.[id]?.canUpdate);
+  const previewCount = selected.filter((id) => summaries?.[id]?.previewUpdates === true).length;
+  const channel = previewCount === 0 ? 'stable' : previewCount === selected.length ? 'preview' : 'mixed';
 
   function search(value: string) {
     const next = new URLSearchParams();
@@ -86,7 +88,7 @@ function ServersOverview() {
         <div className='sm:max-w-sm'>
           <DataTableSearch value={query} onSearch={search} label={t('inventory.servers.search')} />
         </div>
-        {waveAccess.can ? <UpdateWaveForm selected={selected} invalidSelection={invalidSelection} onClear={() => setSelection(undefined)} /> : null}
+        {waveAccess.can ? <UpdateWaveForm selected={selected} invalidSelection={invalidSelection} channel={channel} onClear={() => setSelection(undefined)} /> : null}
         {list.error ? <SettingsError error={list.error} retry={list.reload} /> : !rows ? <ReadFeedback retry={list.reload} /> : rows.length ? (
           <ul className='divide-y rounded-md border'>
             {rows.map((record) => (
@@ -101,7 +103,10 @@ function ServersOverview() {
                     {recordName('servers', record, t('inventory.unnamed'))}
                   </RecordLink>
                 </div>
-                <AgentSummaryValue agent={summaries?.[record.id]} unavailable={Boolean(status.error)} />
+                <div className='space-y-1'>
+                  <AgentSummaryValue agent={summaries?.[record.id]} unavailable={Boolean(status.error)} />
+                  {summaries?.[record.id]?.previewUpdates === true ? <p className='text-xs text-muted-foreground'>{t('hostAgents.update.previewAgent')}</p> : null}
+                </div>
                 {summaries?.[record.id]?.lastSeen ? (
                   <span className='text-muted-foreground'><span className='sr-only'>{t('hostAgents.lastSeen')}: </span><AgentStamp value={summaries[record.id]?.lastSeen ?? null} /></span>
                 ) : null}

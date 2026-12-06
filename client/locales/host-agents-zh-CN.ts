@@ -128,6 +128,7 @@ const hostAgents: HostAgentsLocale = {
     confirmHint: '将暂停已选的 {{count}} 台服务器的后续尝试，不会中断正在进行的更新。',
     accepted: '已为 {{count}} 台服务器记录更新批次 {{id}}。请逐台查看实际结果。',
     selectionChanged: '选中的部分服务器已无法更新。请清除选择后重新选择。',
+    mixedChannels: '要指定更新版本，请只选正式 Agent 或只选测试 Agent。仍可暂停全部已选服务器的更新。',
     clearSelection: '清除已选服务器',
     id: '更新批次 ID',
   },
@@ -156,6 +157,7 @@ const hostAgents: HostAgentsLocale = {
     revokeTitle: '撤销此 Agent 的接入？',
     revokeHint: '当前 Agent 将无法继续上报，未使用的邀请也会失效。此操作不会停止主机上的服务。',
   },
+  inventoryReportedAt: '最近服务器资料上报',
   config: {
     title: '心跳配置',
     originalRevision: '原请求的配置修订',
@@ -183,6 +185,9 @@ const hostAgents: HostAgentsLocale = {
     policy: '更新策略',
     hint: '输入已签名的正式发布版本（例如 1.2.3）。暂停仅停止后续尝试，不中断正在进行的更新。',
     invalid: '请输入主版本号.次版本号.修订号格式的正式版本。',
+    previewAgent: '测试 Agent · 预发布更新',
+    previewHint: '输入已签名的确切测试候选版本（例如 1.2.3-rc.1）。测试 Agent 不接收正式更新。暂停不会中断正在进行的更新。',
+    previewInvalid: '请输入主版本号.次版本号.修订号-rc.N 格式的测试候选版本，N 从 1 开始且无前导零。',
     assign: '设置目标版本',
     pause: '暂停更新',
     status: {
@@ -235,11 +240,13 @@ const hostAgents: HostAgentsLocale = {
     conflict: '配置修订已变化。请查看最新配置后再提交。',
     uncertain: '无法确认请求结果。请保留原有参数并重试原请求。',
     original: '上一次请求结果尚未确认。请使用原有参数重试。',
+    previewUpdatesRequired: '只有已上报预发布更新能力的测试 Agent 才能接收候选版本。请核对当前选择后重试。',
+    stableUpdatesRequired: '测试 Agent 不接收正式更新。请核对当前选择后重试。',
   },
   actions: {
     bind: { title: '接入或撤销', description: '为可操作的服务器创建接入邀请或撤销 Agent 接入。' },
-    configure: { title: '配置', description: '管理有权操作的服务器的心跳间隔和监控策略。' },
-    update: { title: '管理更新', description: '为可操作的服务器指定正式更新目标或暂停自动更新。' },
+    configure: { title: '配置', description: '管理有权操作的服务器的心跳间隔、监控策略和独立检测。' },
+    update: { title: '管理更新', description: '为可操作的服务器指定与 Agent 更新渠道匹配的版本，或暂停自动更新。' },
     history: { title: '查看操作记录', description: '查看可操作服务器的 Agent 接入、配置和更新记录。' },
   },
 };

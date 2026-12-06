@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { ApiError } from '@nocobase/app-server/router';
 import type { DatabaseConnection, RepositoryRecord } from '@nocobase/db';
+import type { InventoryProfile } from './host-agent-inventory.js';
 import { bindingCollection, type DeviceResult, type UpdateStatus } from './host-agent-lifecycles.js';
 
 export const targetCollection = 'infraHostAgentTargets';
@@ -9,7 +10,6 @@ export const inviteLifetimeMs = 15 * 60_000;
 export const defaultIntervalSeconds = 30;
 export const maxConfigRevision = 2_147_483_647;
 
-export const stableVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 export const reportedVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 export const invitePattern = /^tai_[A-Za-z0-9_-]{43}$/;
 export const credentialPattern = /^tad_[A-Za-z0-9_-]{43}$/;
@@ -52,11 +52,13 @@ export type Binding = RepositoryRecord & {
   build: string | null;
   appliedRevision: number | null;
   effectiveIntervalSeconds: number | null;
+  previewUpdates: boolean;
   resourceCpuPercent: number | null;
   resourceMemoryPercent: number | null;
   resourceRootDiskPercent: number | null;
   resourceReportedAt: string | null;
   resourceExpiresAt: string | null;
+  inventoryProfileReportedAt: string | null;
 };
 
 export type Update = RepositoryRecord & {
@@ -78,6 +80,8 @@ export type Heartbeat = {
   build: 'standard' | 'compat';
   appliedRevision: number;
   intervalSeconds: number;
+  previewUpdates?: boolean;
+  inventoryProfile?: InventoryProfile;
   resourceSnapshot?: {
     cpuPercent: number | null;
     memoryPercent: number | null;
@@ -88,7 +92,7 @@ export type Heartbeat = {
 export type ResultReport = { id: string; version: string; status: DeviceResult; message?: string };
 
 export const states = ['unbound', 'pending', 'online', 'offline', 'revoked'] as const;
-export type Summary = { state: (typeof states)[number]; version: string | null; lastSeen: string | null };
+export type Summary = { state: (typeof states)[number]; version: string | null; lastSeen: string | null; previewUpdates: boolean };
 export type AuditAction = 'invite' | 'enroll' | 'revoke' | 'replaceInvite' | 'configure' | 'assign' | 'pause' | DeviceResult;
 export type Audit = RepositoryRecord & {
   id: string | number | bigint;
@@ -106,11 +110,11 @@ export type Audit = RepositoryRecord & {
   intervalSeconds: number | null;
 };
 
-export function summarize(binding: Pick<Binding, 'status' | 'version' | 'lastSeen' | 'effectiveIntervalSeconds'> | undefined, now: number): Summary {
+export function summarize(binding: (Pick<Binding, 'status' | 'version' | 'lastSeen' | 'effectiveIntervalSeconds'> & Partial<Pick<Binding, 'previewUpdates'>>) | undefined, now: number): Summary {
   const { lastSeen = null, version = null } = binding ?? {};
   const state = binding?.status === 'revoked' ? 'revoked' : binding?.status !== 'active' ? 'unbound' : lastSeen === null ? 'pending'
     : now - Date.parse(lastSeen) < 3_000 * (binding.effectiveIntervalSeconds ?? defaultIntervalSeconds) ? 'online' : 'offline';
-  return { state, version, lastSeen };
+  return { state, version, lastSeen, previewUpdates: binding?.status === 'active' && binding.previewUpdates === true };
 }
 
 export async function assertNoActiveHostAgents(connection: DatabaseConnection, serverIds: readonly string[]): Promise<void> {

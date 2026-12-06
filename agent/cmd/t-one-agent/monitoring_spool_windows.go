@@ -149,12 +149,20 @@ func (s *monitoringSpool) prune(now time.Time) error {
 			return err
 		}
 		if prefix != s.prefix && len(batches) == 0 {
-			if err := checkMonitoringFile(files.path(monitoringStaging)); errors.Is(err, fs.ErrNotExist) {
-				if err := deleteMonitoringFile(files.dir, files.path("recording")); err != nil {
-					return err
+			legacyErr := checkMonitoringFile(files.path(monitoringStaging))
+			telemetryErr := checkMonitoringFile(files.path(monitoringTelemetryStaging))
+			if errors.Is(legacyErr, fs.ErrNotExist) && errors.Is(telemetryErr, fs.ErrNotExist) {
+				for _, marker := range [...]string{"recording", monitoringTelemetryMarker} {
+					if err := deleteMonitoringFile(files.dir, files.path(marker)); err != nil {
+						return err
+					}
 				}
-			} else if err != nil {
-				return err
+			} else {
+				for _, err := range [...]error{legacyErr, telemetryErr} {
+					if err != nil && !errors.Is(err, fs.ErrNotExist) {
+						return err
+					}
+				}
 			}
 		}
 		entries = entries[end:]

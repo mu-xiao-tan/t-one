@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -13,6 +15,34 @@ import (
 	"github.com/mu-xiao-tan/t-one/agent/internal/client"
 	"github.com/mu-xiao-tan/t-one/agent/internal/update"
 )
+
+// The fixed updater and its channel are established together at installation.
+// A downloaded binary or a second installer must not repurpose a formal layout.
+func (app application) checkUpdateChannel(updater string, createMarker func(string) error) error {
+	marker := filepath.Join(app.paths.root, ".preview-updates")
+	info, err := os.Lstat(marker)
+	if err == nil {
+		if !info.IsDir() || app.previewReleaseURL == "" {
+			return errors.New("Agent 构建与已安装的更新渠道不匹配")
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if app.previewReleaseURL == "" {
+		return nil
+	}
+	if createMarker == nil {
+		return errors.New("测试更新包只能管理独立安装的测试 Agent")
+	}
+	for _, name := range [...]string{updater, "current"} {
+		if _, err := os.Lstat(filepath.Join(app.paths.root, name)); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("测试更新包需要独立安装，不能覆盖现有 Agent 更新器或版本")
+		}
+	}
+	return createMarker(marker)
+}
 
 func (app application) updateController(kernel string, controls update.Service) (update.Controller, error) {
 	var key ed25519.PublicKey
@@ -25,7 +55,7 @@ func (app application) updateController(kernel string, controls update.Service) 
 	}
 	return update.Controller{
 		Root:     app.paths.root,
-		Store:    update.Store{PublicKey: key},
+		Store:    update.Store{PublicKey: key, PreviewURL: app.previewReleaseURL},
 		Identity: update.Identity{OS: runtime.GOOS, Arch: runtime.GOARCH, Build: app.build, Protocol: 1, Kernel: kernel},
 		Service:  controls,
 		Report: func(ctx context.Context, result update.Result) error {

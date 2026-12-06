@@ -41,6 +41,8 @@ Linux 首批只读采集为服务器详情的 CPU、内存和根文件系统快�
 
 [Windows 监控对齐（P11 / A22–A24）](host-agent-delivery.md#windows-监控对齐p11)复用 Linux 监控的数据、历史和告警契约。Windows 稳定发布及对现有绑定设备的更新仍受 A14 约束。
 
+下一批 [Agent 资料、独立检测与 Docker（P12 / A25–A29）](host-agent-delivery.md#agent-资料独立检测与-dockerp12)：逐台授权 Agent 覆盖可采集台账字段；独立检测由多台 Agent 执行；扩充主机监控；Docker 更新只允许本机明确托管的服务，自动更新默认关闭。与 Agent 自身签名升级、应用首页和手工 Docker 台账分开。
+
 ## 非 Agent 待办
 
 以下五项已实现；后续标为评估的条目不自动改变既有业务规则、权限边界或运维方式。

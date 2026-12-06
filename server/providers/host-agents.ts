@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { isUniqueConstraintViolation, type DatabaseConnection, type DatabaseManager } from '@nocobase/db';
 import { createRepositoryLifecycleStore, lifecycleDescriptionView, LifecycleRuntime, type LifecycleActor } from '@nocobase/lifecycle';
+import { agentUpdateChannel } from '../../shared/host-agent-update.js';
 import { bindingCollection, bindingLifecycle, updateCollection, updateLifecycle } from './host-agent-lifecycles.js';
+import { applyAgentInventory } from './host-agent-inventory.js';
 import type { MonitoringBatch, MonitoringInput } from '../routes/host-agent-monitoring-schemas.js';
 import { recordMonitoringHeartbeat } from './host-agent-monitor-alerts.js';
 import { monitoringPolicyFor, readMonitoring, setMonitoringPolicy, storeMonitoring } from './host-agent-monitoring.js';
@@ -11,11 +13,12 @@ import {
   type Heartbeat, type ResultReport, type Summary, type Target, type Update,
 } from './host-agent-state.js';
 
-const bindingFields = ['id', 'serverId', 'inviteExpiresAt', 'status', 'lifecycleVersion', 'lastSeen', 'version', 'os', 'arch', 'build', 'appliedRevision', 'effectiveIntervalSeconds'] as const;
+const bindingFields = ['id', 'serverId', 'inviteExpiresAt', 'status', 'lifecycleVersion', 'lastSeen', 'version', 'os', 'arch', 'build', 'appliedRevision', 'effectiveIntervalSeconds', 'previewUpdates'] as const;
 const bindingDetailFields = [
   ...bindingFields, 'resourceCpuPercent', 'resourceMemoryPercent', 'resourceRootDiskPercent', 'resourceReportedAt', 'resourceExpiresAt',
+  'inventoryProfileReportedAt',
 ] as const;
-const summaryFields = ['target.serverId', 'binding.status', 'binding.version', 'binding.lastSeen', 'binding.effectiveIntervalSeconds'] as const;
+const summaryFields = ['target.serverId', 'binding.status', 'binding.version', 'binding.lastSeen', 'binding.effectiveIntervalSeconds', 'binding.previewUpdates'] as const;
 
 const stateConflict = () => agentError('ABORTED', 'HOST_AGENT_STATE_CHANGED', 'The host Agent state has changed.');
 const configConflict = () => agentError('ABORTED', 'HOST_AGENT_CONFIG_CHANGED', 'The Agent configuration changed; reload it before saving.');
@@ -60,8 +63,8 @@ export default class HostAgents {
     return this.runtime.names().map((name) => lifecycleDescriptionView(this.runtime, name));
   }
 
-  // Browser writes and device reports serialize against the same target. Heartbeats use the cheaper
-  // conditional write on credential/revision and never advance this administrative mutation counter.
+  // Channel changes serialize with assignments and activation. Ordinary heartbeats do
+  // not advance the administrative mutation counter.
   private async claim(tx: DatabaseConnection, target: Target) {
     const { updatedCount } = await targets(tx).updateMany({ filter: { serverId: target.serverId, mutationVersion: target.mutationVersion },
       values: { mutationVersion: target.mutationVersion + 1 } });
@@ -91,6 +94,14 @@ export default class HostAgents {
     return { binding, target, credentialDigest };
   }
 
+  withDevice<T>(credential: string, run: (tx: DatabaseConnection, device: { serverId: string; bindingId: string; os: Binding['os'] }) => Promise<T>, options: { write?: boolean } = {}) {
+    return this.db.transaction(async (tx) => {
+      const { binding, target } = await this.authenticate(tx, credential);
+      if (options.write !== false) await this.claim(tx, target);
+      return run(tx, { serverId: target.serverId, bindingId: binding.id, os: binding.os });
+    });
+  }
+
   async summaries(serverIds: readonly string[]): Promise<Record<string, Summary>> {
     if (!serverIds.length) return {};
     // Caller supplies only authorized server ids. This projection never selects a digest.
@@ -99,7 +110,7 @@ export default class HostAgents {
       .innerJoin(`${bindingCollection} as binding`, 'target.bindingId', 'binding.id')
       .where('target.serverId', 'in', serverIds)
       .select(summaryFields)
-      .execute<Pick<Binding, 'serverId' | 'status' | 'version' | 'lastSeen' | 'effectiveIntervalSeconds'>>();
+      .execute<Pick<Binding, 'serverId' | 'status' | 'version' | 'lastSeen' | 'effectiveIntervalSeconds' | 'previewUpdates'>>();
     const now = Date.now();
     const byId = new Map(rows.map((row) => [row.serverId, row]));
     return Object.fromEntries(serverIds.map((id) => [id, summarize(byId.get(id), now)]));
@@ -122,6 +133,7 @@ export default class HostAgents {
       serverId, ...summary, os: binding?.os ?? null, arch: binding?.arch ?? null, build: binding?.build ?? null,
       ...(binding?.status === 'active' && binding.os !== null && { monitoringSupported: true as const }),
       inviteExpiresAt: binding?.status === 'invited' && Date.parse(binding.inviteExpiresAt) > now ? binding.inviteExpiresAt : null,
+      inventoryProfileReportedAt: binding?.status === 'active' ? binding.inventoryProfileReportedAt : null,
       resourceSnapshot: binding?.status === 'active' && binding.resourceReportedAt && binding.resourceExpiresAt ? {
         cpuPercent: binding.resourceCpuPercent, memoryPercent: binding.resourceMemoryPercent, rootDiskPercent: binding.resourceRootDiskPercent,
         reportedAt: binding.resourceReportedAt, stale: now >= Date.parse(binding.resourceExpiresAt),
@@ -179,6 +191,8 @@ export default class HostAgents {
     await bindings(tx).updateOne({ filter: { id: binding.id }, values: {
       activeServerId: null, inviteDigest: null, credentialDigest: null,
       resourceCpuPercent: null, resourceMemoryPercent: null, resourceRootDiskPercent: null, resourceReportedAt: null, resourceExpiresAt: null,
+      previewUpdates: false,
+      inventoryProfileReportedAt: null,
     } });
     const update = await updateFor(tx, target.updateId);
     if (update?.enabled) await this.pause(tx, update, actor);
@@ -210,6 +224,11 @@ export default class HostAgents {
     }
     const binding = await bindingFor(tx, target.bindingId);
     if (binding?.status !== 'active') throw activeRequired();
+    if (agentUpdateChannel(version) !== (binding.previewUpdates === true ? 'preview' : 'stable')) {
+      throw binding.previewUpdates === true
+        ? agentError('FAILED_PRECONDITION', 'HOST_AGENT_STABLE_UPDATES_REQUIRED', 'Stable updates require a standard host Agent.')
+        : agentError('FAILED_PRECONDITION', 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED', 'Prerelease updates require a test host Agent that advertised preview updates.');
+    }
     if (current?.enabled && current.bindingId === binding.id && current.version === version) return;
     if (current?.enabled) await this.pause(tx, current, actor, waveId ?? current.waveId);
     const id = randomUUID();
@@ -225,16 +244,17 @@ export default class HostAgents {
     return { waveId, serverIds };
   }
 
-  private async offer(tx: DatabaseConnection, target: Target, bindingId: string) {
+  private async offer(tx: DatabaseConnection, target: Target, bindingId: string, previewUpdates: boolean) {
     const update = await updateFor(tx, target.updateId);
-    return update?.enabled && update.bindingId === bindingId && (update.status === 'waiting' || update.status === 'updating')
+    return update?.enabled && update.bindingId === bindingId && (update.status === 'waiting' || update.status === 'updating') &&
+      agentUpdateChannel(update.version) === (previewUpdates === true ? 'preview' : 'stable')
       ? { id: update.id, version: update.version } : null;
   }
 
   async policy(credential: string) {
     const tx = this.db.connection();
     const { binding, target } = await this.authenticate(tx, credential);
-    return { update: await this.offer(tx, target, binding.id) };
+    return { update: await this.offer(tx, target, binding.id, binding.previewUpdates) };
   }
 
   async heartbeat(credential: string, heartbeat: Heartbeat) {
@@ -246,10 +266,13 @@ export default class HostAgents {
         target.intervalSeconds !== null && heartbeat.intervalSeconds !== target.intervalSeconds)) {
         throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_INVALID_ACK', 'The reported configuration revision or interval is not valid for this device.');
       }
-      const { version, os, arch, build, appliedRevision, intervalSeconds, resourceSnapshot } = heartbeat;
+      const { version, os, arch, build, appliedRevision, intervalSeconds, resourceSnapshot, inventoryProfile } = heartbeat;
+      const previewUpdates = heartbeat.previewUpdates === true;
+      // 与监控写入按同一顺序锁定目标，资料心跳不能把逐卷合计退回系统盘值。
+      if (inventoryProfile || previewUpdates !== binding.previewUpdates) await this.claim(tx, target);
       // 旧修订的心跳可以确认，但不能覆盖已接受的状态。未上报指标的心跳不延长样本有效期。
       const { updatedCount } = await tx.query.updateTable(bindingCollection).set({
-        lastSeen, version, os, arch, build, appliedRevision, effectiveIntervalSeconds: intervalSeconds,
+        lastSeen, version, os, arch, build, appliedRevision, effectiveIntervalSeconds: intervalSeconds, previewUpdates,
         ...(resourceSnapshot && {
           resourceCpuPercent: resourceSnapshot.cpuPercent,
           resourceMemoryPercent: resourceSnapshot.memoryPercent,
@@ -257,19 +280,30 @@ export default class HostAgents {
           resourceReportedAt: lastSeen,
           resourceExpiresAt: new Date(receivedAt + 3_000 * intervalSeconds).toISOString(),
         }),
+        ...(inventoryProfile && { inventoryProfileReportedAt: lastSeen }),
       })
         .where('id', '=', binding.id).where('credentialDigest', '=', credentialDigest).where('status', '=', 'active')
+        .where('previewUpdates', '=', binding.previewUpdates)
         .where((eb) => eb.or([eb('lastSeen', 'is', null), eb('lastSeen', '<=', lastSeen)]))
         .where((eb) => eb.or([eb('appliedRevision', 'is', null), eb('appliedRevision', '<=', appliedRevision)]))
         .execute();
-      if (!updatedCount && !(await bindings(tx).exists({ filter: { id: binding.id, credentialDigest, status: 'active' } }))) throw invalidCredential();
+      let acceptedPreviewUpdates = previewUpdates;
+      if (!updatedCount) {
+        const current = await bindings(tx).findOne({ filter: { id: binding.id, credentialDigest, status: 'active' }, select: (select) => select.fields('previewUpdates') });
+        if (!current) throw invalidCredential();
+        acceptedPreviewUpdates = current.previewUpdates;
+      }
+      if (updatedCount && inventoryProfile) await applyAgentInventory(tx, target.serverId, inventoryProfile, lastSeen);
       if (updatedCount) await recordMonitoringHeartbeat(tx, {
         serverId: target.serverId, bindingId: binding.id, receivedAt,
         previousLastSeen: binding.lastSeen, previousIntervalSeconds: binding.effectiveIntervalSeconds,
       });
       return {
-        revision: target.revision, intervalSeconds: target.intervalSeconds, update: await this.offer(tx, target, binding.id),
+        revision: target.revision, intervalSeconds: target.intervalSeconds,
+        update: previewUpdates === acceptedPreviewUpdates ? await this.offer(tx, target, binding.id, previewUpdates) : null,
         acceptsResourceSnapshot: true,
+        acceptsInventoryProfile: true,
+        acceptsPreviewUpdates: true,
         monitoring: await monitoringPolicyFor(tx, target.serverId),
       };
     });
@@ -285,11 +319,11 @@ export default class HostAgents {
     });
   }
 
-  async monitoring(serverId: string, days: number) {
+  async monitoring(serverId: string, days: number, telemetry?: string) {
     return this.db.transaction(async (tx) => {
       const target = await targetFor(tx, serverId);
       const binding = await bindingFor(tx, target?.bindingId);
-      return readMonitoring(tx, serverId, binding, days, Date.now());
+      return readMonitoring(tx, serverId, binding, days, Date.now(), telemetry);
     });
   }
 
@@ -321,6 +355,14 @@ export default class HostAgents {
       const transition = updateLifecycle.transitions.get(report.status);
       if (!transition?.from.includes(update.status) || (update.status === 'waiting' && (!update.enabled || target.updateId !== update.id))) {
         throw agentError('ABORTED', 'HOST_AGENT_RESULT_CONFLICT', 'The update result does not follow the current attempt state.');
+      }
+      // Activation is authorized by the updating result. Recheck the channel for a waiting
+      // attempt but let an authorized switch report its outcome after a capability change.
+      if (update.status === 'waiting' && report.status === 'updating') {
+        const previewUpdates = agentUpdateChannel(update.version) === 'preview';
+        if (!(await bindings(tx).exists({ filter: { id: binding.id, previewUpdates } }))) {
+          throw agentError('ABORTED', 'HOST_AGENT_RESULT_CONFLICT', 'The update target no longer matches the device update channel.');
+        }
       }
       await this.runtime.fire(updateLifecycle.name, update.id, report.status, { actor, requestId, transaction: tx, expect: { version: update.lifecycleVersion } });
       await audit(tx, target.serverId, actor, 'update', report.status, { recordId: update.id, waveId: update.waveId, from: update.status, to: report.status, version: report.version });

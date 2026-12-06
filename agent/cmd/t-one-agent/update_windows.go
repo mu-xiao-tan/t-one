@@ -14,6 +14,8 @@ import (
 	"golang.org/x/sys/windows/svc"
 )
 
+const updaterName = "t-one-agent-updater.exe"
+
 func windowsKernel(build string) (string, error) {
 	v := windows.RtlGetVersion()
 	legacy := v.MajorVersion == 6 && (v.MinorVersion == 1 && v.BuildNumber >= 7601 && v.ServicePackMajor >= 1 || v.MinorVersion == 2 && v.BuildNumber >= 9200 || v.MinorVersion == 3 && v.BuildNumber >= 9600)
@@ -60,6 +62,9 @@ func (app application) installedForUpdate() error {
 
 func (app application) controller(context.Context) (update.Controller, error) {
 	if err := app.installedForUpdate(); err != nil {
+		return update.Controller{}, err
+	}
+	if err := app.checkUpdateChannel(updaterName, nil); err != nil {
 		return update.Controller{}, err
 	}
 	kernel, err := windowsKernel(app.build)
@@ -186,7 +191,7 @@ func (app application) windowsHealth(ctx context.Context, version string) error 
 		}
 		if status.State == svc.Running && status.ProcessId != 0 {
 			state, stateErr := readJSON[runningState](app.paths.runtimeState())
-			if stateErr == nil && state.PID == int(status.ProcessId) && state.Version == version && sameProcessImage(status.ProcessId, path) {
+			if stateErr == nil && state.PID == int(status.ProcessId) && state.Version == version && sameProcessImage(status.ProcessId, path) && state.PreviewUpdates == (app.previewReleaseURL != "") {
 				return nil
 			}
 		}

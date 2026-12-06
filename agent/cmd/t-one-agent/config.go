@@ -41,6 +41,7 @@ type runningState struct {
 	Revision        int    `json:"revision"`
 	IntervalSeconds int    `json:"intervalSeconds"`
 	Source          string `json:"source"`
+	PreviewUpdates  bool   `json:"previewUpdates,omitempty"`
 }
 
 func validInterval(value int) bool { return value >= 5 && value <= 3600 }

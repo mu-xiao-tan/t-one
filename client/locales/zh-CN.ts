@@ -1,6 +1,9 @@
 import fileUi from '../extensions/nocobase-file-component-ui/locales/zh-CN.js';
 import { inventoryZhCN } from '../pages/inventory/locale.js';
 import hostAgentsZhCN from './host-agents-zh-CN.js';
+import agentChecksZhCN from './agent-checks-zh-CN.js';
+import agentDockerZhCN from './agent-docker-zh-CN.js';
+import agentTelemetryZhCN from './agent-telemetry-zh-CN.js';
 import reminderZhCN from '../pages/settings/inventory-reminders/zh-CN.js';
 import type { AppResource } from './en-US.js';
 import systemZhCN from './system/zh-CN.js';
@@ -87,6 +90,9 @@ const zhCN: AppResource = {
   },
   inventory: inventoryZhCN,
   hostAgents: hostAgentsZhCN,
+  agentChecks: agentChecksZhCN,
+  agentDocker: agentDockerZhCN,
+  agentTelemetry: agentTelemetryZhCN,
   inventoryReminders: reminderZhCN,
   home: {
     title: '天王看板',

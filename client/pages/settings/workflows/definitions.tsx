@@ -18,12 +18,15 @@ export default function WorkflowDefinitionsPage() {
   const read = useListData<WithData<readonly LifecycleDescriptionView[]>>('hostAgentWorkflows/definitions', { identity });
   const definitions = read.error ? [] : read.data?.data ?? [];
   const active = definitions.find(({ description }) => description.name === selected);
+  const docker = active?.description.key === 'agentDockerUpdate';
+  const definitionTitle = (key: string) => key === 'agentDockerUpdate' ? t('agentDocker.workflow.title')
+    : t(`hostAgents.workflow.definition.${key}`, { defaultValue: key });
   return (
     <SettingsModulePage>
       <WorkflowDefinitionList
         rows={definitions.map(({ description }) => ({
           id: description.name,
-          title: <Button type='button' variant='link' className='h-auto whitespace-normal p-0 text-left' aria-expanded={description.name === selected} onClick={() => setSelected((current) => current === description.name ? undefined : description.name)}>{t(`hostAgents.workflow.definition.${description.key}`, { defaultValue: description.key })}</Button>,
+          title: <Button type='button' variant='link' className='h-auto whitespace-normal p-0 text-left' aria-expanded={description.name === selected} onClick={() => setSelected((current) => current === description.name ? undefined : description.name)}>{definitionTitle(description.key)}</Button>,
           activity: description.version,
         }))}
         listState={resolveListState({ data: read.data, error: read.error }, definitions.length, false)}
@@ -34,7 +37,7 @@ export default function WorkflowDefinitionsPage() {
         labels={{ workflow: t('settings.workflows.definitions'), executionActivity: t('hostAgents.workflow.version'), executionCount: t('hostAgents.workflow.version') }}
       />
       {active ? <Card className='mt-4'>
-        <CardHeader><CardTitle>{t(`hostAgents.workflow.definition.${active.description.key}`, { defaultValue: active.description.key })}</CardTitle></CardHeader>
+        <CardHeader><CardTitle>{definitionTitle(active.description.key)}</CardTitle></CardHeader>
         <CardContent>
           <LifecycleDiagram
             description={active.description}
@@ -42,11 +45,12 @@ export default function WorkflowDefinitionsPage() {
             direction='DOWN'
             autoHeight
             controls
-            exitStates={active.description.key === 'hostAgentUpdate' ? ['rolledBack', 'failed'] : ['revoked']}
-            stateLabel={(state) => t(`hostAgents.workflow.state.${state.name}`, { defaultValue: state.title })}
-            transitionLabel={(transition) => t(`hostAgents.history.action.${transition.name}`, { defaultValue: transition.title })}
+            exitStates={docker ? ['rolledBack', 'failed', 'expired']
+              : active.description.key === 'hostAgentUpdate' ? ['rolledBack', 'failed'] : ['revoked']}
+            stateLabel={(state) => t(docker ? `agentDocker.job.${state.name}` : `hostAgents.workflow.state.${state.name}`, { defaultValue: state.title })}
+            transitionLabel={(transition) => t(docker ? `agentDocker.workflow.transition.${transition.name}` : `hostAgents.history.action.${transition.name}`, { defaultValue: transition.title })}
             stateKind={(state) => state.name === active.description.initial ? 'start'
-              : ['revoked', 'replaced', 'paused', 'rolledBack', 'failed'].includes(state.name) ? 'negative'
+              : ['revoked', 'replaced', 'paused', 'rolledBack', 'failed', 'expired'].includes(state.name) ? 'negative'
               : state.final ? 'success' : 'work'}
           />
         </CardContent>

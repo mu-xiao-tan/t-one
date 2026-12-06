@@ -14,6 +14,7 @@ const optionalFieldGroups: Partial<Record<InventoryKind, Readonly<Record<string,
     openedAt: 'billing', expiresAt: 'billing', price: 'billing', remind: 'billing',
     assignee: 'relations', domains: 'relations',
     cpu: 'config', memory: 'config', disk: 'config', bandwidth: 'config', os: 'config',
+    agentInventorySync: 'config', agentNotes: 'config',
   },
   domains: {
     registeredAt: 'billing', expiresAt: 'billing', price: 'billing', remind: 'billing',
