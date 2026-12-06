@@ -367,6 +367,7 @@ it('identifies test Agents and prevents mixed-channel wave assignment without pr
 
 const monitoringPath = `/${path}/monitoring`;
 const monitorEnd = Date.parse(lastSeen);
+const monitorWindow = { windowStart: monitorEnd - 86_400_000, windowEnd: monitorEnd, serverNow: monitorEnd };
 const monitorUrl = 'https://www.nocobase.com/';
 const monitorPolicy: MonitoringPolicy = {
   revision: 3,
@@ -379,7 +380,7 @@ const monitorPolicy: MonitoringPolicy = {
 it('reads scoped monitoring history, selects samples across a gap, and distinguishes stale, missing and unknown data', async () => {
   const user = userEvent.setup();
   const data: MonitoringData = {
-    windowEnd: monitorEnd,
+    ...monitorWindow,
     policy: monitorPolicy,
     live: {
       at: monitorEnd - 60_000, receivedAt: monitorEnd - 40_000, revision: 3, stale: true,
@@ -447,6 +448,42 @@ it('reads scoped monitoring history, selects samples across a gap, and distingui
   ]);
 });
 
+it('applies a custom history window only when both endpoints are valid', async () => {
+  const user = userEvent.setup();
+  const ranges: URLSearchParams[] = [];
+  await renderAgent({ initial: state({ state: 'online', monitoringSupported: true }), route: `/agents/monitoring?server=${id}`, respond(request) {
+    const url = new URL(request.url);
+    if (!url.pathname.endsWith(monitoringPath)) return;
+    const { searchParams } = url;
+    ranges.push(searchParams);
+    const from = searchParams.get('from');
+    const to = searchParams.get('to');
+    return Response.json({ data: { ...monitorWindow, ...(from && to ? { windowStart: Date.parse(from), windowEnd: Date.parse(to) } : {}),
+      policy: monitorPolicy, live: null, events: [], historical: from ? [
+        { at: Date.parse(from) + 60_000, spanSeconds: 60, cpu: { avg: 19, min: 12, max: 25, count: 2 }, memory: null, disk: null },
+      ] : [],
+    } });
+  } });
+  const range = await screen.findByRole('combobox', { name: 'History range' });
+  await user.click(range);
+  await user.click(await screen.findByRole('option', { name: 'Last 3 hours' }));
+  await waitFor(() => expect(ranges.at(-1)?.get('hours')).toBe('3'));
+  await user.click(range);
+  await user.click(await screen.findByRole('option', { name: 'Custom range' }));
+  const startTime = screen.getByLabelText<HTMLInputElement>('Start time');
+  const initialTime = startTime.value;
+  fireEvent.change(startTime, { target: { value: '' } });
+  const apply = screen.getByRole('button', { name: 'Apply range' });
+  expect(apply).toBeDisabled();
+  expect(ranges.some((query) => query.has('from'))).toBe(false);
+  fireEvent.change(startTime, { target: { value: initialTime } });
+  await user.click(apply);
+  const chart = await screen.findByRole('img', { name: 'Resource usage over time' });
+  expect(within(chart.closest('figure')!).getByText('Avg 19% · Min 12% · Max 25%')).toBeVisible();
+  expect(ranges.at(-1)?.get('to')).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\.000Z$/u);
+  expect(Date.parse(ranges.at(-1)?.get('to') ?? '') - Date.parse(ranges.at(-1)?.get('from') ?? '')).toBe(10_800_000);
+});
+
 it('shows latest capacity totals and individual volumes and keeps each telemetry history source distinct', async () => {
   const user = userEvent.setup();
   const key = 'network:0123456789abcdef';
@@ -460,7 +497,7 @@ it('shows latest capacity totals and individual volumes and keeps each telemetry
   ];
   const fresh = { at: monitorEnd, receivedAt: monitorEnd, stale: false, revision: 3, resources: { cpuPercent: 20, memoryPercent: null, rootDiskPercent: null },
     processes: { complete: true, cpu: [], memory: [], tracked: [] }, probes: [], telemetry: { load: null, interfaces: [ethernet], volumes, diskIo: [] } };
-  const data = { os: 'windows', windowEnd: monitorEnd, policy: monitorPolicy, live: fresh, historical: [], events: [] } satisfies MonitoringData;
+  const data = { os: 'windows', ...monitorWindow, policy: monitorPolicy, live: fresh, historical: [], events: [] } satisfies MonitoringData;
   const requests = await renderAgent({
     initial: state({ os: 'windows', state: 'online', monitoringSupported: true }),
     route: `/agents/monitoring?server=${id}`,
@@ -537,7 +574,7 @@ it('saves a scoped policy without fabricating an Agent acknowledgement', async (
   const user = userEvent.setup();
   const writes: unknown[] = [];
   let policy = monitorPolicy;
-  const data: MonitoringData = { windowEnd: monitorEnd, policy, live: null, historical: [], events: [] };
+  const data: MonitoringData = { ...monitorWindow, policy, live: null, historical: [], events: [] };
   await renderAgent({
     initial: state({ state: 'online', monitoringSupported: true, capabilities: { bind: false, configure: true, update: false, history: false } }),
     route: `${settings}?server=${id}`,
@@ -601,7 +638,7 @@ it('draws only the chosen resource metric and does not query a saved chart whose
     ] } });
     if (url.pathname.endsWith('/hostAgents/boundServers')) return Response.json({ data: [{ id, name: 'Bound Linux server', os: 'linux' }] });
     if (url.pathname.endsWith(monitoringPath)) return Response.json({ data: {
-      windowEnd: monitorEnd, policy: monitorPolicy, live: null, events: [], historical: [
+      ...monitorWindow, policy: monitorPolicy, live: null, events: [], historical: [
         { at: monitorEnd - 60_000, spanSeconds: 60, cpu: { avg: 23, min: 12, max: 43, count: 2 }, memory: { avg: 78, min: 70, max: 94, count: 2 }, disk: null },
       ],
     } });
@@ -632,7 +669,7 @@ it('saves and reopens an expanded chart without dropping previously saved resour
     const points = telemetry === processKey ? [{ at: monitorEnd - 60_000, spanSeconds: 10, metrics: [
       { avg: 4, min: 2, max: 7, count: 3 }, { avg: 1024, min: 1024, max: 1024, count: 3 },
     ] }] : [];
-    return Response.json({ data: { windowEnd: monitorEnd, policy: monitorPolicy, live: null, historical: [], events: [], telemetryHistory: { choices, points } } });
+    return Response.json({ data: { ...monitorWindow, policy: monitorPolicy, live: null, historical: [], events: [], telemetryHistory: { choices, points } } });
   } });
   await screen.findByRole('dialog', { name: 'Add chart' });
   const serverSelect = await screen.findByRole('combobox', { name: 'Server' });

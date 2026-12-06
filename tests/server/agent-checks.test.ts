@@ -137,6 +137,12 @@ test('projects only authorized hosts, requires Configure on all affected hosts, 
   expect(JSON.parse(text)).toMatchObject({ data: { canManage: false, recipients: [{ id: a.id }] } });
   expect((await operator.fetch(`${checkApi}/${hidden}`)).status).toBe(404);
   expect((await operator.fetch(`${path}/agents/${b.id}/history`)).status).toBe(404);
+  const trendPath = (serverId: string) => `${path}/agents/${serverId}/trend?hours=1`;
+  expect((await request(trendPath(a.id), { method: 'GET' })).status).toBe(401);
+  await reason(await operator.fetch(trendPath(b.id)), 404, 'AGENT_CHECK_NOT_FOUND');
+  const authorizedTrend = await operator.fetch(trendPath(a.id));
+  expect(authorizedTrend.status).toBe(200);
+  expect(await authorizedTrend.json()).toMatchObject({ data: { points: [] } });
   expect((await operator.fetch(path, mutation({ ...body(process, [a.id]), expectedRevision: revision }, 'PATCH'))).status).toBe(404);
   expect((await operator.fetch(`${path}?expectedRevision=${revision}`, mutation(undefined, 'DELETE'))).status).toBe(404);
 
@@ -185,9 +191,10 @@ test('retains real observations at configured resolutions, rolls up once, and ex
   const { id, revision } = expectation.parse(await created.json()).data;
   const { data: { checks: [assignment] } } = assignmentResponse.parse(await (await request(`${assignmentApi}?version=2`, device(agent.credential))).json());
   const paths = `${checkApi}/${id}/agents/${agent.id}`;
-  const startedAt = Math.ceil(Date.now() / 60_000) * 60_000;
+  const startedAt = Math.ceil(Date.now() / 7_200_000) * 7_200_000;
   const originalAt = Date.now();
   const postResult = (data: object) => request(`${reportApi}?version=2`, device(agent.credential, data));
+  const window = (from: number, to: number) => `${paths}/trend?${new URLSearchParams({ from: new Date(from).toISOString(), to: new Date(to).toISOString() })}`;
   try {
     vi.setSystemTime(startedAt + 1_000);
     expect(await (await admin.fetch(`${paths}/buckets`)).json()).toEqual(listResponse([]));
@@ -204,13 +211,35 @@ test('retains real observations at configured resolutions, rolls up once, and ex
       { bucketSeconds: 10, success: 0, failure: 1, unknown: 0 },
       { bucketSeconds: 10, success: 1, failure: 0, unknown: 0 },
     ], meta: { total: 3 } });
+    expect(await (await admin.fetch(window(startedAt + 5_000, startedAt + 11_000))).json()).toEqual({ data: {
+      windowStart: startedAt + 5_000, windowEnd: startedAt + 11_000, points: [
+        { at: startedAt, bucketSeconds: 10, success: 1, failure: 0, unknown: 0, duration: { avg: 20, min: 20, max: 20 } },
+        { at: startedAt + 10_000, bucketSeconds: 10, success: 0, failure: 1, unknown: 0, duration: { avg: 70, min: 70, max: 70 } },
+      ],
+    } });
+    expect((await admin.fetch(window(startedAt + 10_000, startedAt))).status).toBe(400);
+    expect((await admin.fetch(`${paths}/trend?days=1&hours=1`)).status).toBe(400);
     vi.setSystemTime(startedAt + 3_660_000);
     await compactCheckHistory(db, Date.now());
     await compactCheckHistory(db, Date.now());
     expect(await (await admin.fetch(`${paths}/history`)).json()).toEqual(listResponse([]));
     expect(await (await admin.fetch(`${paths}/buckets`)).json()).toMatchObject({ data: [{ at: new Date(startedAt).toISOString(), bucketSeconds: 60,
       success: 1, failure: 1, unknown: 1, duration: { avg: 40, min: 20, max: 70 } }], meta: { total: 1 } });
-    vi.setSystemTime(startedAt + 7_260_000);
+    const inside = await admin.fetch(window(startedAt + 45_000, startedAt + 46_000));
+    expect(inside.status).toBe(200);
+    expect(await inside.json()).toEqual({ data: { windowStart: startedAt + 45_000, windowEnd: startedAt + 46_000, points: [
+      { at: startedAt, bucketSeconds: 60, success: 1, failure: 1, unknown: 1, duration: { avg: 40, min: 20, max: 70 } },
+    ] } });
+    expect(await (await admin.fetch(window(startedAt + 60_000, startedAt + 61_000))).json()).toMatchObject({ data: { points: [] } });
+    expect((await postResult({ ...observation, observationId: randomUUID(), durationMs: 100 })).status).toBe(200);
+    // 趋势窗口的结束时刻不包含在内；推进后，新桶纳入汇总。
+    expect(await (await admin.fetch(window(startedAt + 3_600_000, startedAt + 3_660_000))).json()).toMatchObject({ data: { points: [] } });
+    vi.setSystemTime(startedAt + 3_661_000);
+    expect(await (await admin.fetch(`${paths}/trend?days=365`)).json()).toMatchObject({ data: { points: [
+      { success: 2, failure: 1, unknown: 1, duration: { avg: 55, min: 20, max: 100 } },
+    ] } });
+    vi.setSystemTime(startedAt + 10_920_000);
+    expect(await (await admin.fetch(window(startedAt, startedAt + 60_000))).json()).toMatchObject({ data: { points: [] } });
     await compactCheckHistory(db, Date.now());
     expect(await (await admin.fetch(`${paths}/buckets`)).json()).toEqual(listResponse([]));
   } finally {

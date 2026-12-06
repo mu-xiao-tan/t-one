@@ -18,7 +18,7 @@ type Candidate = Member & { readonly name: string | null; readonly status: 'elig
 type InputData = { readonly version: string; readonly members: readonly Member[] };
 type Wave = { readonly waveId: string; readonly serverIds: readonly string[] };
 
-export function FleetWave() {
+export function FleetWave({ active }: { readonly active: boolean }) {
   const { t } = useTranslation();
   const { session } = useAuthentication();
   const { runtime } = useClientApplication();
@@ -80,7 +80,7 @@ export function FleetWave() {
         <PendingButton type='submit' busy={loading} disabled={!channel || Boolean(snapshot)}>{t('hostAgents.fleet.preview')}</PendingButton>
       </form>
       {!snapshot && error ? <SettingsError error={error} /> : null}
-      <ConfirmAction open={Boolean(snapshot)} title={t('hostAgents.fleet.confirm', { version: snapshot?.version })}
+      <ConfirmAction open={active && Boolean(snapshot)} title={t('hostAgents.fleet.confirm', { version: snapshot?.version })}
         description={<span>{t('hostAgents.fleet.counts', { eligible: eligible.length, skipped: (snapshot?.rows.length ?? 0) - eligible.length })}</span>}
         confirmLabel={t(submission.pending ? 'hostAgents.retrySubmission' : 'hostAgents.fleet.send')}
         disabled={!valid} busy={submission.submitting} onCancel={() => { setSnapshot(undefined); setError(undefined); }} onConfirm={() => void send()}

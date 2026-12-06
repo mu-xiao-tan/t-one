@@ -94,6 +94,23 @@ test('negotiates seconds, keeps legacy history native, and compacts measured val
     { at: at + 60_000, metrics: [metric(37), null, null, null, null, null] },
   ]);
 
+  const from = at + 1_000;
+  const to = at + 59_000;
+  const bounds = new URLSearchParams({ from: new Date(from).toISOString(), to: new Date(to).toISOString() });
+  const custom = await admin.fetch(`${path}/monitoring?${bounds}&telemetry=processCount`);
+  expect(custom.status).toBe(200);
+  const { data: selected } = await custom.json();
+  expect(selected).toMatchObject({ windowStart: from, windowEnd: to, historical: [
+    { at: at + 10_000, spanSeconds: 10, cpu: metric(20), memory: null },
+  ], telemetryHistory: { points: [] } });
+  const hour = await admin.fetch(`${path}/monitoring?hours=1`);
+  expect(hour.status).toBe(200);
+  const { data: lastHour } = await hour.json();
+  expect(lastHour.windowEnd - lastHour.windowStart).toBe(3_600_000);
+  expect(lastHour.historical.every((row: { at: number }) => row.at > at)).toBe(true);
+  expect((await admin.fetch(`${path}/monitoring?${bounds}&hours=1`)).status).toBe(400);
+  expect((await admin.fetch(`${path}/monitoring?from=${new Date(from).toISOString()}`)).status).toBe(400);
+
   const db = app.container.resolve(databaseManagerToken);
   await compactMonitoring(db, now + 2 * day);
   expect((await read(7, key)).historical).toMatchObject([
@@ -115,6 +132,12 @@ test('negotiates seconds, keeps legacy history native, and compacts measured val
   expect(year.historical).toMatchObject([{ at: startOfDay, spanSeconds: 86_400, cpu: metric(40, 0, 100, 3), memory: null }]);
   expect(year.telemetryHistory.points).toMatchObject([{ at: startOfDay, spanSeconds: 86_400,
     metrics: [metric(30), metric(1_536, 1_024, 2_048, 2), null, null, null, null] }]);
+  const compactedChoices = await admin.fetch(`${path}/monitoring?${bounds}&telemetry=catalog`);
+  expect(await compactedChoices.json()).toMatchObject({ data: { telemetryHistory: { choices: expect.arrayContaining([{ key, name }]) } } });
+  const compactedRange = await admin.fetch(`${path}/monitoring?${bounds}&telemetry=${encodeURIComponent(key)}`);
+  expect(await compactedRange.json()).toMatchObject({ data: { historical: [
+    { at: startOfDay, spanSeconds: 86_400, cpu: metric(40, 0, 100, 3) },
+  ] } });
   await compactMonitoring(db, now + 367 * day);
   expect((await read(365, key)).historical).toEqual([]);
 });

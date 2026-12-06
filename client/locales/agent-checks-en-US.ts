@@ -58,6 +58,12 @@ const agentChecks = {
     hint: 'Fault and recovery notices also require host monitoring notifications to be enabled.',
   },
   history: 'Agent history',
+  trend: {
+    title: 'Check trends', check: 'Check on this page', agent: 'Agent', status: 'Check status proportions', duration: 'Response duration',
+    success: 'Successful', failure: 'Failed', unknown: 'Unknown', average: 'Weighted average', minimum: 'Minimum', maximum: 'Maximum',
+    empty: 'No retained check results in this time range.', noAgents: 'This check has no visible Agents.',
+    hint: 'Uses retained check results at the available resolution. Gaps mean no results were recorded.',
+  },
   noHistory: 'This Agent has not reported an observation for this check.',
   historyRecent: 'Recent results',
   historyBuckets: 'History by time bucket',

@@ -2,13 +2,13 @@ import { useTranslation } from '@nocobase/i18n/client';
 import { useState } from 'react';
 import { useParams } from 'react-router';
 import { RouteDrawer } from '#components/route-drawer';
-import { BoundServerSelect } from '../host-agents/workspace.js';
 import { AccessFeedback, OverlayCancel, ReadFeedback } from '../inventory/feedback.js';
 import { useInventoryAccess } from '../inventory/model.js';
 import { CheckHistory } from './history.js';
 import { checkPath, targetLabel, useCheckRead, type Check, type WithData } from './model.js';
 import { CheckRecipientActions } from './recipient-actions.js';
 import { CheckBadge } from './status.js';
+import { CheckTrendAgentSelect, CheckTrendHistory } from './trend.js';
 
 export default function AgentCheckDetail() {
   const { t } = useTranslation();
@@ -30,6 +30,7 @@ function CheckDetails({ record }: { readonly record: Check }) {
   const { t } = useTranslation();
   const [chosen, setChosen] = useState<string>();
   const selected = record.recipients.find(({ id }) => id === chosen) ?? record.recipients[0];
+  const historyPath = selected ? `${checkPath(record.id)}/agents/${encodeURIComponent(selected.id)}` : undefined;
   return <div className='space-y-5'>
     <section className='space-y-2'>
       <div className='flex flex-wrap items-center gap-2'><CheckBadge status={record.status} /><span className='text-sm'>{t(`agentChecks.kind.${record.target.kind}`)}</span></div>
@@ -49,11 +50,12 @@ function CheckDetails({ record }: { readonly record: Check }) {
         </li>)}
       </ul>
     </section>
-    {selected ? <section className='space-y-3'>
+    {selected && historyPath ? <section className='space-y-3'>
       <h3 className='text-sm font-semibold'>{t('agentChecks.history')}</h3>
-      <BoundServerSelect servers={record.recipients} value={selected.id} onValueChange={setChosen} />
-      <CheckRecipientActions key={`actions/${selected.id}`} path={`${checkPath(record.id)}/agents/${encodeURIComponent(selected.id)}`} recipient={selected} revision={record.revision} />
-      <CheckHistory key={selected.id} path={`${checkPath(record.id)}/agents/${encodeURIComponent(selected.id)}`} />
+      <CheckTrendAgentSelect agents={record.recipients} value={selected.id} onChange={setChosen} />
+      <CheckTrendHistory path={historyPath} />
+      <CheckRecipientActions key={`actions/${selected.id}`} path={historyPath} recipient={selected} revision={record.revision} />
+      <CheckHistory key={selected.id} path={historyPath} />
     </section> : null}
   </div>;
 }

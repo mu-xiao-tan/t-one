@@ -11,6 +11,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
+import { resolveMonitoringWindow } from '../../shared/monitoring-window.js';
 import { agentDefaultsInput, agentDefaultsResponse, readAgentDefaults } from '../providers/host-agent-defaults.js';
 import { agentDockerToken } from '../providers/agent-docker.js';
 import { HostAgentAccess, hostAgentsToken, type HostAgentAction } from '../providers/host-agent-permissions.js';
@@ -327,8 +328,9 @@ export default defineApiRoutes((app: Application) => {
     tags, operationId: 'getHostAgentMonitoring', summary: 'Read authorized monitoring for a server',
     responses: { '200': dataResponse(monitoringResponse), ...recordErrors },
   }), apiValidator('param', serverParams), apiValidator('query', monitoringQuery), async (c) => {
-    const { days, telemetry } = c.req.valid('query');
-    const data = await service.monitoring(c.req.valid('param').serverId, Number(days), telemetry);
+    const query = c.req.valid('query');
+    const now = Date.now();
+    const data = await service.monitoring(c.req.valid('param').serverId, resolveMonitoringWindow(query, now), now, query.telemetry);
     return c.json({ data });
   });
   router.put('/hostAgents/:serverId/monitoring', ...browser, requireAccess('configure'), agentReportBody, describeRoute({

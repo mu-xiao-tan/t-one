@@ -92,6 +92,10 @@ export const checkBucket = z.object({
   success: z.number().int().nonnegative(), failure: z.number().int().nonnegative(), unknown: z.number().int().nonnegative(),
   duration: z.object({ avg: z.number().nonnegative(), min: z.number().int().nonnegative(), max: z.number().int().nonnegative() }),
 });
+export const checkTrend = z.object({
+  windowStart: z.number().int(), windowEnd: z.number().int(),
+  points: z.array(checkBucket.omit({ id: true, revision: true, at: true }).extend({ at: z.number().int() })),
+});
 
 export type CheckTarget = z.infer<typeof checkTarget>;
 export type CheckDefinition = z.infer<typeof checkDefinition>;

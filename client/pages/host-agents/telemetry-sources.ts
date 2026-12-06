@@ -1,7 +1,7 @@
 import type { Translator } from '@nocobase/i18n';
 import { z } from 'zod';
 import { hostVolumeTotalKey, sumHostVolumes } from '../../../shared/host-volume-capacity.js';
-import type { MonitoringDays, MonitoringTelemetry, TelemetryChoice } from './monitoring-model.js';
+import type { MonitoringTelemetry, TelemetryChoice } from './monitoring-model.js';
 
 export type TelemetryCategory = 'volume' | 'network' | 'load' | 'disk' | 'process';
 export type TelemetryKey = 'load' | 'processCount' | typeof hostVolumeTotalKey | `${Exclude<TelemetryCategory, 'load'>}:${string}`;
@@ -35,10 +35,6 @@ export const telemetryCategoryLabels = {
   volume: 'agentTelemetry.volumes', network: 'agentTelemetry.interfaces', load: 'agentTelemetry.load',
   disk: 'agentTelemetry.diskIo', process: 'agentTelemetry.processResources',
 } as const;
-
-export function monitoringRangeLabel(t: Translator, days: MonitoringDays) {
-  return days === 1 ? t('agentTelemetry.last24Hours') : t('hostAgents.monitoring.days', { count: days });
-}
 
 export function telemetrySources(choices: readonly TelemetryChoice[], live?: MonitoringTelemetry, windows = false) {
   const sources = new Map<TelemetryKey, TelemetrySource>();

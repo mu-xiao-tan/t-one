@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isUniqueConstraintViolation, type DatabaseConnection, type DatabaseManager } from '@nocobase/db';
 import { createRepositoryLifecycleStore, lifecycleDescriptionView, LifecycleRuntime, type LifecycleActor } from '@nocobase/lifecycle';
 import { agentUpdateChannel } from '../../shared/host-agent-update.js';
+import type { MonitoringWindow } from '../../shared/monitoring-window.js';
 import { readAgentDefaults, saveAgentDefaults, type agentDefaultsInput } from './host-agent-defaults.js';
 import type { z } from 'zod';
 import { bindingCollection, bindingLifecycle, updateCollection, updateLifecycle } from './host-agent-lifecycles.js';
@@ -368,11 +369,11 @@ export default class HostAgents {
     });
   }
 
-  async monitoring(serverId: string, days: number, telemetry?: string) {
+  async monitoring(serverId: string, window: MonitoringWindow, now: number, telemetry?: string) {
     return this.db.transaction(async (tx) => {
       const target = await targetFor(tx, serverId);
       const binding = await bindingFor(tx, target?.bindingId);
-      return readMonitoring(tx, serverId, binding, days, Date.now(), telemetry);
+      return readMonitoring(tx, serverId, binding, window, now, telemetry);
     });
   }
 

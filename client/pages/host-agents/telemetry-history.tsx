@@ -4,7 +4,8 @@ import { RefreshIndicator } from '#components/loading';
 import { FieldLabel } from '#components/ui/field';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '#components/ui/select';
 import { ReadFeedback } from '../inventory/feedback.js';
-import { useMonitoring, type MonitoringDays, type MonitoringTelemetry, type TelemetryPoint } from './monitoring-model.js';
+import type { MonitoringRange, MonitoringWindow } from '../../../shared/monitoring-window.js';
+import { useMonitoring, type MonitoringTelemetry, type TelemetryPoint } from './monitoring-model.js';
 import { TelemetryLineChart } from './monitoring-trend.js';
 import { AgentStamp } from './status.js';
 import { useTelemetryFormat } from './telemetry-format.js';
@@ -15,9 +16,9 @@ const sourceLabels = {
   disk: 'agentTelemetry.diskSource', process: 'agentTelemetry.processSource',
 } as const;
 
-export function TelemetryTrendGroup({ serverId, days, category, sources, latest, windows }: {
+export function TelemetryTrendGroup({ serverId, range, category, sources, latest, windows }: {
   readonly serverId: string;
-  readonly days: MonitoringDays;
+  readonly range: MonitoringRange;
   readonly category: TelemetryCategory;
   readonly sources: readonly TelemetrySource[];
   readonly latest?: MonitoringTelemetry;
@@ -44,20 +45,20 @@ export function TelemetryTrendGroup({ serverId, days, category, sources, latest,
           </div>
         ) : null}
       </div>
-      {source ? <SelectedTrend key={source.key} serverId={serverId} days={days} source={source} latest={latest} />
+      {source ? <SelectedTrend key={source.key} serverId={serverId} range={range} source={source} latest={latest} />
         : <p className='text-sm text-muted-foreground'>{t(category === 'load' && windows ? 'agentTelemetry.windowsLoad' : 'agentTelemetry.unavailableCategory')}</p>}
     </section>
   );
 }
 
-function SelectedTrend({ serverId, days, source, latest }: {
+function SelectedTrend({ serverId, range, source, latest }: {
   readonly serverId: string;
-  readonly days: MonitoringDays;
+  readonly range: MonitoringRange;
   readonly source: TelemetrySource;
   readonly latest?: MonitoringTelemetry;
 }) {
   const { t } = useTranslation();
-  const read = useMonitoring(serverId, days, source.key);
+  const read = useMonitoring(serverId, range, source.key);
   const values = telemetryReadings(source.key, latest);
   const points = read.data?.telemetryHistory?.points;
   return <>
@@ -65,7 +66,7 @@ function SelectedTrend({ serverId, days, source, latest }: {
     {read.error || !read.data ? <ReadFeedback identity={read.path} error={read.error} retry={read.reload} /> : (
       <div className='relative min-w-0'>
         <RefreshIndicator pending={read.loading} identity={read.path} />
-        <TelemetryTrend key={days} source={source} days={days} windowEnd={read.data.windowEnd} points={points} />
+        <TelemetryTrend key={read.path} source={source} windowStart={read.data.windowStart} windowEnd={read.data.windowEnd} points={points} />
       </div>
     )}
     {values === undefined && !read.error && read.data && telemetryCategory(source.key) !== 'process'
@@ -110,11 +111,9 @@ function CurrentTelemetry({ source, values }: { readonly source: TelemetrySource
   </dl>;
 }
 
-export function TelemetryTrend({ source, points = [], days, windowEnd }: {
+export function TelemetryTrend({ source, points = [], windowStart, windowEnd }: MonitoringWindow & {
   readonly source: TelemetrySource;
   readonly points?: readonly TelemetryPoint[];
-  readonly days: MonitoringDays;
-  readonly windowEnd: number;
 }) {
   const { t } = useTranslation();
   const format = useTelemetryFormat();
@@ -133,7 +132,7 @@ export function TelemetryTrend({ source, points = [], days, windowEnd }: {
     ) : null}
     <div className='grid min-w-0 gap-2'>
       {groups.map(({ label, entries, kind, maximum }) => (
-        <TelemetryLineChart key={label || source.key} points={points} days={days} windowEnd={windowEnd}
+        <TelemetryLineChart key={label || source.key} points={points} windowStart={windowStart} windowEnd={windowEnd}
           maximum={maximum} label={label ? t(label) : name} empty={t('agentTelemetry.noSeries')} hint={t('agentTelemetry.chartHint')}
           series={entries.map(([index, key]) => ({ index, label: t(key) }))} format={format[kind]} />
       ))}

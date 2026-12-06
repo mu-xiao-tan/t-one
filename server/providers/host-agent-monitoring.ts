@@ -1,6 +1,7 @@
 import type { DatabaseConnection, RepositoryRecord } from '@nocobase/db';
 import { hostVolumeTotalKey } from '../../shared/host-volume-capacity.js';
 import type { MonitoringRetention } from '../../shared/monitoring-retention.js';
+import type { MonitoringWindow } from '../../shared/monitoring-window.js';
 import {
   defaultMonitoringPolicy, monitoringDay, monitoringFreshMs, monitoringMinute, monitoringTelemetryVersion,
   type MonitoringBatch, type MonitoringInput, type MonitoringLive, type MonitoringPolicy, type MonitoringTelemetry,
@@ -102,18 +103,17 @@ export async function storeMonitoring(tx: DatabaseConnection, binding: Pick<Bind
   await tx.query.insertInto(batches).values({ bindingId, serverId, id: batch.id, digest: checksum, at: now }).execute();
 }
 
-async function combinedMonitoringHistory(tx: DatabaseConnection, serverId: string, bindingId: string, days: number, now: number, width: number) {
-  const [modern, legacy] = await Promise.all([readSecondsSeries(tx, bindingId, coreMonitoringKey, now - days * monitoringDay, now, width),
-    monitoringHistory(tx, serverId, bindingId, days, now)]);
+async function combinedMonitoringHistory(tx: DatabaseConnection, serverId: string, bindingId: string, start: number, end: number, width: number) {
+  const [modern, legacy] = await Promise.all([readSecondsSeries(tx, bindingId, coreMonitoringKey, start, end, width),
+    monitoringHistory(tx, serverId, bindingId, start, end)]);
   return [...legacy.filter((point) => modern.first === undefined || point.at + point.spanSeconds * 1_000 <= modern.first),
     ...modern.points.map(({ at, spanSeconds, metrics }) => ({ at, spanSeconds, cpu: metrics[0], memory: metrics[1], disk: metrics[2] }))];
 }
 
-async function combinedTelemetryHistory(tx: DatabaseConnection, bindingId: string, days: number, now: number, key: string, width: number) {
-  const legacy = await monitoringTelemetryHistory(tx, bindingId, days, now, key);
-  const start = now - days * monitoringDay;
+async function combinedTelemetryHistory(tx: DatabaseConnection, bindingId: string, start: number, end: number, key: string, width: number) {
+  const legacy = await monitoringTelemetryHistory(tx, bindingId, start, end, key);
   if (key === 'catalog') {
-    const recent = await secondsCatalog(tx, bindingId, start, now);
+    const recent = await secondsCatalog(tx, bindingId, start, end);
     if (!recent.length) return legacy;
     const choices = new Map(legacy.choices.map(({ key, name }) => [key, { key, name, at: 0 }]));
     for (const { key, label, at } of recent) {
@@ -126,22 +126,22 @@ async function combinedTelemetryHistory(tx: DatabaseConnection, bindingId: strin
     return { choices: [...entries.filter(({ key }) => !key.startsWith('process:') && key !== 'processCount' && key !== hostVolumeTotalKey).slice(0, 25),
       ...(total ? [total] : []), ...(count ? [count] : []), ...processes].map(({ key, name }) => ({ key, name })), points: [] };
   }
-  const modern = await readSecondsSeries(tx, bindingId, key, start, now, width);
+  const modern = await readSecondsSeries(tx, bindingId, key, start, end, width);
   if (!modern.points.length) return legacy;
   return { choices: modern.label ? [{ key, name: modern.label }] : [],
     points: [...legacy.points.filter((point) => modern.first === undefined || point.at + point.spanSeconds * 1_000 <= modern.first), ...modern.points] };
 }
 
-function chartWidth(tiers: MonitoringRetention, days: number) {
-  if (days === 1) return tiers[0].bucketSeconds;
-  // A shortened head still permits a 24h mixed-resolution chart; longer periods pick the tier covering their range.
-  const duration = days * monitoringDay / 1_000;
-  return (tiers.find((tier) => tier.maxAgeSeconds >= duration) ?? tiers[tiers.length - 1]).bucketSeconds;
+function chartWidth(tiers: MonitoringRetention, duration: number) {
+  if (duration <= monitoringDay) return tiers[0].bucketSeconds;
+  const seconds = duration / 1_000;
+  return (tiers.find((tier) => tier.maxAgeSeconds >= seconds) ?? tiers[tiers.length - 1]).bucketSeconds;
 }
 
-export async function readMonitoring(tx: DatabaseConnection, serverId: string, binding: Pick<Binding, 'id' | 'status' | 'os'> | undefined, days: number, now: number, telemetry?: string) {
+export async function readMonitoring(tx: DatabaseConnection, serverId: string, binding: Pick<Binding, 'id' | 'status' | 'os'> | undefined, window: MonitoringWindow, now: number, telemetry?: string) {
+  const { windowStart: start, windowEnd: end } = window;
   const bindingId = binding?.id ?? null;
-  const width = bindingId ? chartWidth((await readAgentDefaults(tx)).hostRetention, days) : 60;
+  const width = bindingId ? chartWidth((await readAgentDefaults(tx)).hostRetention, end - start) : 60;
   const [policy, observation, historical, occurrences, telemetryHistory] = await Promise.all([
     tx.repository<PolicyRow>(policies).findOne({ filter: { serverId } }).then((row) => {
       const { revision, processNames, probeUrls, thresholds, notify, trackedResources } = row ?? defaultMonitoringPolicy;
@@ -150,16 +150,16 @@ export async function readMonitoring(tx: DatabaseConnection, serverId: string, b
     }),
     binding?.status === 'active' && binding.os
       ? tx.repository<LiveRow>(liveRows).findOne({ filter: { bindingId: binding.id } }) : undefined,
-    bindingId ? combinedMonitoringHistory(tx, serverId, bindingId, days, now, width) : [],
+    bindingId ? combinedMonitoringHistory(tx, serverId, bindingId, start, end, width) : [],
     bindingId ? tx.query.selectFrom(events).select(['id', 'key', 'state', 'at']).where('serverId', '=', serverId)
-      .where('bindingId', '=', bindingId).where('at', '>=', now - days * monitoringDay).orderBy('at', 'desc').orderBy('id', 'desc').limit(100).execute<EventRow>() : [],
-    telemetry ? (bindingId ? combinedTelemetryHistory(tx, bindingId, days, now, telemetry, width) : { choices: [], points: [] }) : undefined,
+      .where('bindingId', '=', bindingId).where('at', '>=', start).where('at', '<=', end).orderBy('at', 'desc').orderBy('id', 'desc').limit(100).execute<EventRow>() : [],
+    telemetry ? (bindingId ? combinedTelemetryHistory(tx, bindingId, start, end, telemetry, width) : { choices: [], points: [] }) : undefined,
   ]);
   const live = observation ? {
     ...observation.observation, receivedAt: Number(observation.receivedAt),
     stale: observation.revision !== policy.revision || now - Number(observation.receivedAt) >= monitoringFreshMs ||
       now - Number(observation.at) >= monitoringFreshMs,
   } : null;
-  return { policy, windowEnd: now, live, historical, events: occurrences.map((event) => ({ ...event, at: Number(event.at) })),
+  return { policy, ...window, serverNow: now, live, historical, events: occurrences.map((event) => ({ ...event, at: Number(event.at) })),
     ...(telemetryHistory && { telemetryHistory }), ...(binding?.os === 'linux' || binding?.os === 'windows' ? { os: binding.os } : {}) };
 }

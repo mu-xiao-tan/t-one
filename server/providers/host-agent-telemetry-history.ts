@@ -85,16 +85,14 @@ async function catalog(db: DatabaseConnection, table: string, bindingId: string,
   return labels.map(({ key, label, at }) => ({ key, name: label, at: Number(at) }));
 }
 
-export async function monitoringTelemetryHistory(db: DatabaseConnection, bindingId: string | null, days: number, now: number, selection: string) {
-  if (!bindingId) return { choices: [], points: [] };
-  const width = days === 1 ? monitoringMinute : tenMinutes;
-  const start = Math.floor((now - days * monitoringDay) / width) * width;
+export async function monitoringTelemetryHistory(db: DatabaseConnection, bindingId: string, start: number, now: number, selection: string) {
+  const width = now - start <= monitoringDay ? monitoringMinute : tenMinutes;
+  const rollupStart = Math.floor(start / tenMinutes) * tenMinutes;
   if (selection === 'catalog') {
-    const tables = days === 1 ? [samples] : [samples, rollups];
     const [recent, archived, volumeTotals] = await Promise.all([
-      catalog(db, samples, bindingId, start, now), days === 1 ? [] : catalog(db, rollups, bindingId, start, now),
-      Promise.all(tables.map((table) => db.query.selectFrom(table).where('bindingId', '=', bindingId)
-        .where('key', '=', hostVolumeTotalKey).where('at', '>=', start).where('at', '<=', now).exists())),
+      catalog(db, samples, bindingId, start, now), catalog(db, rollups, bindingId, rollupStart, now),
+      Promise.all(([[samples, start], [rollups, rollupStart]] as const).map(([table, beginning]) => db.query.selectFrom(table)
+        .where('bindingId', '=', bindingId).where('key', '=', hostVolumeTotalKey).where('at', '>=', beginning).where('at', '<=', now).exists())),
     ]);
     const unique = new Map([...archived, ...recent].map(({ key, name, at }) => [key, { key, name, at }]));
     const choices = [...unique.values()].sort((a, b) => b.at - a.at || a.key.localeCompare(b.key)).slice(0, catalogLimit)
@@ -105,23 +103,25 @@ export async function monitoringTelemetryHistory(db: DatabaseConnection, binding
     }
     return { choices, points: [] };
   }
-  const filter: RepositoryFilter<DimensionRow> = (f) => f.and([
-    f.string('bindingId').eq(bindingId), f.string('key').eq(selection), f.number('at').gte(start), f.number('at').lte(now),
+  const filter = (beginning: number): RepositoryFilter<DimensionRow> => (f) => f.and([
+    f.string('bindingId').eq(bindingId), f.string('key').eq(selection), f.number('at').gte(beginning), f.number('at').lte(now),
   ]);
   const [recent, archived] = await Promise.all([
-    db.repository<SampleRow>(samples).findMany({ filter, select: (s) => s.fields('at', 'values') }),
-    days === 1 ? [] : db.repository<RollupRow>(rollups).findMany({ filter, select: (s) => s.fields('at', 'metrics') }),
+    db.repository<SampleRow>(samples).findMany({ filter: filter(start), select: (s) => s.fields('at', 'values') }),
+    db.repository<RollupRow>(rollups).findMany({ filter: filter(rollupStart), select: (s) => s.fields('at', 'metrics') }),
   ]);
-  const groups = new Map<number, Metrics>();
-  for (const { at, metrics } of archived) groups.set(Number(at), metrics);
+  const groups = new Map<number, { metrics: Metrics; span: number }>();
+  for (const { at, metrics } of archived) groups.set(Number(at), { metrics, span: tenMinutes });
   for (const row of recent) {
-    const at = Math.floor(Number(row.at) / width) * width;
-    const metrics = groups.get(at) ?? emptyMetrics();
-    addTelemetry(metrics, row.values);
-    groups.set(at, metrics);
+    const time = Number(row.at);
+    const rollup = groups.get(Math.floor(time / tenMinutes) * tenMinutes);
+    const at = Math.floor(time / width) * width;
+    const group = (rollup?.span === tenMinutes ? rollup : groups.get(at)) ?? { metrics: emptyMetrics(), span: width };
+    addTelemetry(group.metrics, row.values);
+    if (group !== rollup) groups.set(at, group);
   }
-  const points = [...groups].sort(([a], [b]) => a - b).map(([at, metrics]) => ({
-    at, spanSeconds: width / 1000,
+  const points = [...groups].sort(([a], [b]) => a - b).map(([at, { metrics, span }]) => ({
+    at, spanSeconds: span / 1000,
     metrics: presentMetrics(metrics),
   }));
   return { choices: [], points };

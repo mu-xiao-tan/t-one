@@ -1,9 +1,7 @@
 import { ApiClientError } from '@nocobase/app-client';
 import { useListData } from '#hooks/use-list-data';
+import { monitoringRangeQuery, type MonitoringRange, type MonitoringWindow } from '../../../shared/monitoring-window.js';
 import { hostAgentPath, useAgentRefresh, type WithData } from './model.js';
-
-export const monitoringRanges = [1, 7, 30, 365] as const;
-export type MonitoringDays = (typeof monitoringRanges)[number];
 
 export const monitoringMetrics = {
   cpu: 'hostAgents.resources.cpu',
@@ -114,8 +112,8 @@ export interface MonitoringEvent {
   readonly at: number;
 }
 
-export interface MonitoringData {
-  readonly windowEnd: number;
+export interface MonitoringData extends MonitoringWindow {
+  readonly serverNow: number;
   readonly os?: 'linux' | 'windows';
   readonly policy: MonitoringPolicy;
   readonly live: MonitoringLive | null;
@@ -124,9 +122,11 @@ export interface MonitoringData {
   readonly events: readonly MonitoringEvent[];
 }
 
-export function useMonitoring(serverId: string, days: MonitoringDays = 1, telemetry?: string, active = true) {
+export function useMonitoring(serverId: string, range: MonitoringRange = 1, telemetry?: string, active = true) {
   const scope = `${hostAgentPath(serverId)}/monitoring`;
-  const path = `${scope}?days=${days}${telemetry ? `&telemetry=${encodeURIComponent(telemetry)}` : ''}`;
+  const query = monitoringRangeQuery(range);
+  if (telemetry) query.set('telemetry', telemetry);
+  const path = `${scope}?${query}`;
   const read = useListData<WithData<MonitoringData>>(path, {
     active,
     scopes: [scope],

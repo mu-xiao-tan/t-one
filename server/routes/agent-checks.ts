@@ -10,9 +10,10 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
+import { monitoringWindowQuery, resolveMonitoringWindow } from '../../shared/monitoring-window.js';
 import { agentChecksToken, assignments, changedCheck, missingCheck } from '../providers/agent-checks.js';
 import { createCheckAccess } from '../providers/agent-checks-access.js';
-import { checkBucketHistory } from '../providers/agent-checks-history.js';
+import { checkBucketHistory, checkTrendHistory } from '../providers/agent-checks-history.js';
 import { legacyTargets, retireLegacyCheck } from '../providers/agent-checks-legacy.js';
 import { checkHistory, reportCheck } from '../providers/agent-checks-results.js';
 import { checkView, listChecks } from '../providers/agent-checks-views.js';
@@ -23,7 +24,7 @@ import { agentError, targetCollection } from '../providers/host-agent-state.js';
 import { denied } from '../providers/inventory-validation.js';
 import {
   agentCheckAssignment, agentCheckResult, assignmentProtocol, checkAgentParams, checkAssignableServer, checkBucket, checkCreate,
-  checkDelete, checkNotification, checkPage, checkPageMeta, checkParams, checkRetirement, checkUpdate, checkView as checkViewSchema, legacyCheck, resultView,
+  checkDelete, checkNotification, checkPage, checkPageMeta, checkParams, checkRetirement, checkTrend, checkUpdate, checkView as checkViewSchema, legacyCheck, resultView,
 } from './agent-checks-schemas.js';
 import { operationHeader, serverParams } from './host-agent-schemas.js';
 import { hostAgentDevice, type HostAgentRouteEnv } from './host-agents.js';
@@ -127,6 +128,21 @@ export default defineApiRoutes((app: Application) => {
       if (!(await scope.visible(tx, [serverId])).length) throw missingCheck();
       return checkBucketHistory(tx, checkId, serverId, page, pageSize);
     }));
+  });
+  router.get('/agentChecks/:checkId/agents/:serverId/trend', ...browser, describeRoute({
+    tags, operationId: 'getAgentCheckTrend', summary: 'Read a bounded trend for one visible Agent assigned to the check',
+    description: 'Uses retained buckets overlapping the selected time window. Window bounds and point timestamps are Unix milliseconds.',
+    responses: { '200': dataResponse(checkTrend), ...recordErrors },
+  }), apiValidator('param', checkAgentParams), apiValidator('query', monitoringWindowQuery), async (c) => {
+    const scope = await access(c.var.authz);
+    const { checkId, serverId } = c.req.valid('param');
+    const now = Date.now();
+    const window = resolveMonitoringWindow(c.req.valid('query'), now);
+    const data = await db.transaction(async (tx) => {
+      if (!(await scope.visible(tx, [serverId])).length) throw missingCheck();
+      return checkTrendHistory(tx, checkId, serverId, window, now);
+    });
+    return c.json({ data });
   });
 
   async function mutateRecipient(c: Context<HostAgentRouteEnv>, key: string, checkId: string, serverId: string, action: string,

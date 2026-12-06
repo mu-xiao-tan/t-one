@@ -2,16 +2,16 @@ import { useTranslation } from '@nocobase/i18n/client';
 import { useId, useState, type ReactNode } from 'react';
 import { RefreshIndicator } from '#components/loading';
 import { StatusBadge } from '#components/status-badge';
-import { FieldLabel } from '#components/ui/field';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '#components/ui/select';
+import type { MonitoringRange } from '../../../shared/monitoring-window.js';
 import { ReadFeedback } from '../inventory/feedback.js';
 import type { AgentConnection } from './model.js';
 import { MonitoringHealth, MonitoringLatest } from './monitoring-live.js';
-import { monitoringRanges, monitoringMetrics, useMonitoring, type MonitoringDays, type MonitoringEvent } from './monitoring-model.js';
+import { monitoringMetrics, useMonitoring, type MonitoringEvent } from './monitoring-model.js';
+import { MonitoringRangePicker } from './monitoring-range.js';
 import { MonitoringTrend } from './monitoring-trend.js';
 import { AgentStamp } from './status.js';
 import { TelemetryTrendGroup } from './telemetry-history.js';
-import { monitoringRangeLabel, telemetryCategory, telemetrySources, type TelemetryCategory } from './telemetry-sources.js';
+import { telemetryCategory, telemetrySources, type TelemetryCategory } from './telemetry-sources.js';
 
 const groups = ['volume', 'network', 'load', 'disk', 'process'] as const satisfies readonly TelemetryCategory[];
 
@@ -22,10 +22,8 @@ export function AgentMonitoring({ serverId, connection, heartbeatSnapshot }: {
 }) {
   const { t } = useTranslation();
   const headingId = useId();
-  const rangeId = useId();
-  const [days, setDays] = useState<MonitoringDays>(1);
-  const read = useMonitoring(serverId, days, 'catalog');
-  const items = monitoringRanges.map((value) => ({ value, label: monitoringRangeLabel(t, value) }));
+  const [range, setRange] = useState<MonitoringRange>(1);
+  const read = useMonitoring(serverId, range, 'catalog');
   const data = read.data;
   const latest = data?.live?.telemetry;
   const windows = data?.os === 'windows';
@@ -33,15 +31,9 @@ export function AgentMonitoring({ serverId, connection, heartbeatSnapshot }: {
   const volumeHistory = sources.some(({ key }) => telemetryCategory(key) === 'volume');
   return (
     <section aria-labelledby={headingId} className='relative flex min-w-0 flex-col gap-4 border-t pt-4'>
-      <div className='flex flex-wrap items-center justify-between gap-2'>
+      <div className='flex min-w-0 flex-wrap items-start justify-between gap-2'>
         <h4 id={headingId} className='text-sm font-semibold'>{t('hostAgents.monitoring.title')}</h4>
-        <div className='flex flex-wrap items-center gap-2'>
-          <FieldLabel htmlFor={rangeId}>{t('hostAgents.monitoring.range')}</FieldLabel>
-          <Select<MonitoringDays> items={items} value={days} onValueChange={(value) => { if (value !== null) setDays(value); }}>
-            <SelectTrigger id={rangeId}><SelectValue /></SelectTrigger>
-            <SelectContent><SelectGroup>{items.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
-          </Select>
-        </div>
+        <MonitoringRangePicker value={range} onChange={setRange} />
       </div>
       {read.error || !data ? <ReadFeedback identity={read.path} error={read.error} retry={read.reload} /> : null}
       {!data?.live ? heartbeatSnapshot : null}
@@ -49,13 +41,13 @@ export function AgentMonitoring({ serverId, connection, heartbeatSnapshot }: {
         <>
           {read.error ? <p className='text-sm text-muted-foreground'>{t('listFeedback.refreshFailed')}</p> : null}
           <RefreshIndicator pending={read.loading} identity={read.path} />
-          <MonitoringLatest live={data.live} policy={data.policy} connection={connection} windowEnd={data.windowEnd}
+          <MonitoringLatest live={data.live} policy={data.policy} connection={connection} windowEnd={data.serverNow}
             refreshFailed={Boolean(read.error)} windows={windows} showSystemDisk={!latest?.volumes.length} />
-          <MonitoringTrend key={days} days={days} historical={data.historical} windowEnd={data.windowEnd} windows={windows} showSystemDisk={!volumeHistory} />
+          <MonitoringTrend key={read.path} windowStart={data.windowStart} windowEnd={data.windowEnd} historical={data.historical} windows={windows} showSystemDisk={!volumeHistory} />
         </>
       ) : null}
       <div hidden={!data} className='min-w-0 space-y-4'>
-        {groups.map((category) => <TelemetryTrendGroup key={category} serverId={serverId} days={days} category={category}
+        {groups.map((category) => <TelemetryTrendGroup key={category} serverId={serverId} range={range} category={category}
           sources={sources.filter(({ key }) => telemetryCategory(key) === category)} latest={latest} windows={windows} />)}
       </div>
       {data ? (

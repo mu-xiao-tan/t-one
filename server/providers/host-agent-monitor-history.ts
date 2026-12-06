@@ -51,26 +51,27 @@ export async function storeMonitoringSamples(tx: DatabaseConnection, serverId: s
   await storeMonitoringTelemetry(tx, serverId, bindingId, valid);
 }
 
-export async function monitoringHistory(db: DatabaseConnection, serverId: string, bindingId: string | null, days: number, now: number) {
-  if (!bindingId) return [];
-  const width = days === 1 ? monitoringMinute : tenMinutes;
-  const start = Math.floor((now - days * monitoringDay) / width) * width;
+export async function monitoringHistory(db: DatabaseConnection, serverId: string, bindingId: string, start: number, now: number) {
+  const width = now - start <= monitoringDay ? monitoringMinute : tenMinutes;
+  const rollupStart = Math.floor(start / tenMinutes) * tenMinutes;
   const [rows, older] = await Promise.all([
     db.query.selectFrom(samples).select(['at', 'cpuPercent', 'memoryPercent', 'rootDiskPercent'])
       .where('serverId', '=', serverId).where('bindingId', '=', bindingId).where('at', '>=', start).where('at', '<=', now).execute<MonitoringSample>(),
-    days === 1 ? [] : db.repository<RollupRow>(rollups).findMany({ filter: (f) => f.and([
-      f.string('serverId').eq(serverId), f.string('bindingId').eq(bindingId), f.number('at').gte(start), f.number('at').lte(now),
+    db.repository<RollupRow>(rollups).findMany({ filter: (f) => f.and([
+      f.string('serverId').eq(serverId), f.string('bindingId').eq(bindingId), f.number('at').gte(rollupStart), f.number('at').lte(now),
     ]) }),
   ]);
-  const groups = new Map<number, Metrics>();
-  for (const { at, metrics } of older) groups.set(Number(at), metrics);
+  const groups = new Map<number, { metrics: Metrics; span: number }>();
+  for (const { at, metrics } of older) groups.set(Number(at), { metrics, span: tenMinutes });
   for (const row of rows) {
-    const at = Math.floor(Number(row.at) / width) * width;
-    const metrics = groups.get(at) ?? [null, null, null];
-    merge(metrics, fromSample(row));
-    groups.set(at, metrics);
+    const time = Number(row.at);
+    const rollup = groups.get(Math.floor(time / tenMinutes) * tenMinutes);
+    const at = Math.floor(time / width) * width;
+    const group = (rollup?.span === tenMinutes ? rollup : groups.get(at)) ?? { metrics: [null, null, null] as Metrics, span: width };
+    merge(group.metrics, fromSample(row));
+    if (group !== rollup) groups.set(at, group);
   }
-  return [...groups].sort(([a], [b]) => a - b).map(([at, [cpu, memory, disk]]) => ({ at, spanSeconds: width / 1000, cpu: present(cpu), memory: present(memory), disk: present(disk) }));
+  return [...groups].sort(([a], [b]) => a - b).map(([at, { metrics: [cpu, memory, disk], span }]) => ({ at, spanSeconds: span / 1000, cpu: present(cpu), memory: present(memory), disk: present(disk) }));
 }
 
 export async function compactMonitoring(db: DatabaseManager, now: number) {

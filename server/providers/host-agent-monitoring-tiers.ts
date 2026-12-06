@@ -83,7 +83,8 @@ function merge(metrics: Metrics, incoming: Metrics) {
 
 export async function readSecondsSeries(tx: DatabaseConnection, bindingId: string, key: string, start: number, now: number, displayWidth: number) {
   const rows = await tx.repository<Rollup>(rollups).findMany({ filter: (f) => f.and([
-    f.string('bindingId').eq(bindingId), f.boolean('archived').isFalse(), f.string('key').eq(key), f.number('at').gte(start - 86_400_000), f.number('at').lte(now),
+    f.string('bindingId').eq(bindingId), f.boolean('archived').isFalse(), f.string('key').eq(key), f.number('at').lte(now),
+    f.or([f.number('at').gte(start), f.and([f.boolean('raw').isFalse(), f.number('at').gte(start - 86_400_000)])]),
   ]) });
   const eligible = rows.filter(({ at, spanSeconds, raw }) => raw ? Number(at) >= start : Number(at) + spanSeconds * 1_000 > start);
   let first: number | undefined;
@@ -114,9 +115,16 @@ export async function readSecondsSeries(tx: DatabaseConnection, bindingId: strin
 }
 
 export async function secondsCatalog(tx: DatabaseConnection, bindingId: string, start: number, now: number) {
-  const keys = await tx.query.selectFrom(rollups).select(({ fn }) => ['key', fn.max('at').as('latest')])
-    .where('bindingId', '=', bindingId).where('archived', '=', false).where('key', '!=', coreMonitoringKey)
-    .where('at', '>=', start).where('at', '<=', now).groupBy('key').orderBy('latest', 'desc').orderBy('key').limit(43)
+  const base = tx.query.selectFrom(rollups)
+    .where('bindingId', '=', bindingId).where('archived', '=', false).where('key', '!=', coreMonitoringKey);
+  // 聚合桶对齐到自己的粒度。同一粒度只有一个桶可能跨越左边界。
+  const widths = await base.where('raw', '=', false).where('at', '>=', start - 86_400_000).where('at', '<', start)
+    .select('spanSeconds').distinct().pluck<number>('spanSeconds');
+  const keys = await base.select(({ fn }) => ['key', fn.max('at').as('latest')]).where('at', '<=', now)
+    .where((eb) => eb.or([eb('at', '>=', start), ...widths.map((width) => eb.and([
+      eb('raw', '=', false), eb('spanSeconds', '=', width), eb('at', '=', floor(start, width)),
+    ]))]))
+    .groupBy('key').orderBy('latest', 'desc').orderBy('key').limit(43)
     .execute<{ key: string; latest: number | string }>();
   if (!keys.length) return [];
   return tx.query.selectFrom(rollups).select(['at', 'key', 'label']).where('bindingId', '=', bindingId).where('archived', '=', false)

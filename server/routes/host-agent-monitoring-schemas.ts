@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { hostVolumeTotalKey } from '../../shared/host-volume-capacity.js';
+import { monitoringWindowQuery } from '../../shared/monitoring-window.js';
 
 const percent = z.number().min(0).max(100).nullable();
 const resource = z.strictObject({ cpuPercent: percent, memoryPercent: percent, rootDiskPercent: percent });
@@ -92,9 +93,11 @@ export type MonitoringLive = z.infer<typeof live>;
 const metric = z.object({ avg: z.number(), min: z.number(), max: z.number(), count: z.number().int().positive() }).nullable();
 const telemetrySelection = z.union([z.literal(hostVolumeTotalKey), z.string().regex(/^(?:catalog|load|processCount|(?:volume|network|disk|process):[0-9a-f]{16})$/u)]);
 export const monitoringTelemetryChoiceLimit = 26;
-export const monitoringQuery = z.object({ days: z.enum(['1', '7', '30', '365']).default('1'), telemetry: telemetrySelection.optional() });
+export const monitoringQuery = monitoringWindowQuery.safeExtend({ telemetry: telemetrySelection.optional() });
 export const monitoringResponse = z.object({
   policy: monitoringPolicy,
+  serverNow: epoch,
+  windowStart: epoch,
   windowEnd: epoch,
   os: z.enum(['linux', 'windows']).optional(),
   live: live.extend({ receivedAt: epoch, stale: z.boolean() }).nullable(),

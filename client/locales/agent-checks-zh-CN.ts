@@ -61,6 +61,12 @@ const agentChecks: LocaleResource<typeof enUS> = {
     hint: '接收故障和恢复通知还需要开启主机监控通知。',
   },
   history: 'Agent 检测历史',
+  trend: {
+    title: '检测趋势', check: '当前页检测项', agent: '执行 Agent', status: '检测状态比例', duration: '响应耗时',
+    success: '成功', failure: '失败', unknown: '未知', average: '加权平均', minimum: '最短', maximum: '最长',
+    empty: '此时间范围内没有保留的检测结果。', noAgents: '此检测项没有可见的 Agent。',
+    hint: '按可用精度展示已保留的检测结果；空白表示未记录结果。',
+  },
   noHistory: '此 Agent 尚未上报这项检测结果。',
   historyRecent: '近期结果',
   historyBuckets: '分级检测历史',
