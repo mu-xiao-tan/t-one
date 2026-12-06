@@ -10,6 +10,7 @@ const telemetry = {
   load15: '15 minutes',
   volumes: 'Volume capacity',
   volume: 'Volume: {{name}}',
+  volumeTotal: 'Reported volume total',
   used: 'Used space',
   total: 'Total capacity',
   usedPercent: 'Used capacity (%)',

@@ -148,7 +148,7 @@ it('keeps the provider logo by the name and restores the default columns after c
 });
 
 it.each([
-  ['servers', ['Name', 'Host Agent', 'Public IP addresses', 'Private IP addresses', 'CPU cores', 'Memory (GB)', 'Disk (GB)', 'Bandwidth (Mbps)', 'Operating system', 'Service provider', 'Expiry date', 'Assignee']],
+  ['servers', ['Name', 'Host Agent', 'Public IP addresses', 'Private IP addresses', 'CPU cores', 'Memory (GB)', 'Total disk capacity (GB)', 'Bandwidth (Mbps)', 'Operating system', 'Service provider', 'Expiry date', 'Assignee']],
   ['domains', ['Domain name', 'Registrant', 'Registration date', 'Expiry date', 'Registrar', 'Assignee']],
   ['deployments', ['Subdomain prefix', 'Domain name', 'Server', 'Service description', 'Updated']],
   ['dockers', ['Name', 'Image', 'Server', 'Port mappings', 'Bound deployments']],

@@ -268,9 +268,8 @@ export default class HostAgents {
       }
       const { version, os, arch, build, appliedRevision, intervalSeconds, resourceSnapshot, inventoryProfile } = heartbeat;
       const previewUpdates = heartbeat.previewUpdates === true;
-      // Claim before touching the binding to keep the same lock order as browser writes.
-      // A normal heartbeat must not overwrite a channel change that committed concurrently.
-      if (previewUpdates !== binding.previewUpdates) await this.claim(tx, target);
+      // 与监控写入按同一顺序锁定目标，资料心跳不能把逐卷合计退回系统盘值。
+      if (inventoryProfile || previewUpdates !== binding.previewUpdates) await this.claim(tx, target);
       // 旧修订的心跳可以确认，但不能覆盖已接受的状态。未上报指标的心跳不延长样本有效期。
       const { updatedCount } = await tx.query.updateTable(bindingCollection).set({
         lastSeen, version, os, arch, build, appliedRevision, effectiveIntervalSeconds: intervalSeconds, previewUpdates,

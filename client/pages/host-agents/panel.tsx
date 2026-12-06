@@ -17,52 +17,63 @@ import { hostAgentPath, hostAgentResourceId, hostAgentSettingsPath, runningBindi
 import { AgentStamp, AgentStateBadge, AgentUpdateBadge } from './status.js';
 
 type Workspace = 'health' | 'monitoring' | 'operations';
+type DrawerSection = 'connection' | 'monitoring';
 
-export function AgentPanel({ serverId, management = false, workspace }: {
+export function AgentPanel({ serverId, management = false, workspace, section, active = true }: {
   readonly serverId: string;
   readonly management?: boolean;
   readonly workspace?: Workspace;
+  readonly section?: DrawerSection;
+  readonly active?: boolean;
 }) {
   const identity = useAuthorizationRevision();
-  return <AgentPanelContent key={`${identity}:${serverId}`} serverId={serverId} management={management} workspace={workspace} />;
+  return <AgentPanelContent key={`${identity}:${serverId}`} serverId={serverId} management={management} workspace={workspace} section={section} active={active} />;
 }
 
-function AgentPanelContent({ serverId, management, workspace }: {
+function AgentPanelContent({ serverId, management, workspace, section, active: visible }: {
   readonly serverId: string;
   readonly management: boolean;
   readonly workspace?: Workspace;
+  readonly section?: DrawerSection;
+  readonly active: boolean;
 }) {
   const { t } = useTranslation();
   const headingId = useId();
-  const settings = useCan({ resource: { type: 'settings', id: hostAgentResourceId }, action: 'read' }, { enabled: !management && (!workspace || workspace === 'operations') });
+  const settings = useCan({ resource: { type: 'settings', id: hostAgentResourceId }, action: 'read' }, { enabled: visible && !management && section !== 'monitoring' && (!workspace || workspace === 'operations') });
   const path = hostAgentPath(serverId);
-  const read = useListData<WithData<HostAgent>>(path, { scopes: [path] });
+  const read = useListData<WithData<HostAgent>>(path, { active: visible, scopes: [path] });
   const accessDenied = read.error instanceof ApiClientError && [401, 403, 404].includes(read.error.status);
-  useAgentRefresh(!accessDenied, read.reload, 15_000);
+  useAgentRefresh(visible && !accessDenied, read.reload, 15_000);
   const agent = accessDenied ? undefined : read.data?.data;
   const monitoring = agent?.monitoringSupported && runningBinding(agent);
   const active = agent && runningBinding(agent);
   const detail = !management && !workspace;
+  const showConnection = detail && section !== 'monitoring';
+  const showMonitoring = detail && section !== 'connection';
+  const showHeading = agent && !workspace && section !== 'monitoring';
   const canManage = agent && settings.can && (agent.capabilities.configure || agent.capabilities.update || agent.capabilities.history);
   if (workspace && !read.error && agent && !active) return <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.noBound')}</p>;
   return (
-    <section aria-labelledby={agent && !workspace ? headingId : undefined} className={management || workspace ? 'space-y-4' : 'space-y-4 border-t pt-4'}>
-      {agent && !workspace ? <h3 id={headingId} className='text-base font-medium'>{t('hostAgents.title')}</h3> : null}
-      {read.error ? <ReadFeedback identity={path} error={read.error} retry={read.reload} /> : !agent ? <Loading className='min-h-16' identity={path} /> : null}
+    <section aria-labelledby={showHeading ? headingId : undefined} className={management || workspace || section ? 'space-y-4' : 'space-y-4 border-t pt-4'}>
+      {showHeading ? <h3 id={headingId} className='text-base font-medium'>{t('hostAgents.title')}</h3> : null}
+      {read.error ? <ReadFeedback identity={path} error={read.error} retry={read.reload} /> : visible && !agent ? <Loading className='min-h-16' identity={path} /> : null}
       {agent ? <div className='space-y-4' inert={Boolean(read.error)}>
-        {workspace !== 'monitoring' ? <AgentSnapshot agent={agent} /> : null}
-        {detail && agent.capabilities.bind ? <AgentBinding agent={agent} /> : null}
-        {(detail || workspace === 'operations') && canManage ? (
+        {workspace !== 'monitoring' && section !== 'monitoring' ? <AgentSnapshot agent={agent} /> : null}
+        {showConnection && agent.capabilities.bind ? <AgentBinding agent={agent} /> : null}
+        {(showConnection || workspace === 'operations') && canManage ? (
           <Button type='button' nativeButton={false} variant='outline' render={<Link to={`${hostAgentSettingsPath}?${new URLSearchParams({ server: serverId })}`} />}>
             {t('hostAgents.openSettings')}
           </Button>
         ) : null}
-        {active && (detail || workspace === 'health' || workspace === 'monitoring') ? (
+        {active && (showMonitoring || workspace === 'health' || workspace === 'monitoring') ? (
           monitoring ? (
             <AgentMonitoring serverId={serverId} connection={agent.state} view={workspace === 'monitoring' ? 'history' : workspace === 'health' ? 'latest' : 'all'}
               heartbeatSnapshot={agent.resourceSnapshot ? <ResourceSnapshot snapshot={agent.resourceSnapshot} /> : null} />
           ) : detail && agent.os === 'linux' ? <ResourceSnapshot snapshot={agent.resourceSnapshot} />
             : workspace ? <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.noMonitoring')}</p> : null
+        ) : null}
+        {section === 'monitoring' && (!active || (!monitoring && agent.os !== 'linux')) ? (
+          <p className='text-sm text-muted-foreground'>{t(active ? 'inventory.servers.monitoringUnsupported' : 'inventory.servers.monitoringUnbound')}</p>
         ) : null}
         {workspace === 'operations' && !canManage && !agent.capabilities.history && !settings.isPending ? (
           <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.noOperations')}</p>

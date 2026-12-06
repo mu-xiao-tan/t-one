@@ -13,6 +13,7 @@ const telemetry: LocaleResource<typeof enUS> = {
   load15: '15 分钟',
   volumes: '卷容量',
   volume: '卷：{{name}}',
+  volumeTotal: '已采集卷合计',
   used: '已用空间',
   total: '总容量',
   usedPercent: '容量使用率',

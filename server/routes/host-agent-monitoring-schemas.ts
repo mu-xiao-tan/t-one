@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { hostVolumeTotalKey } from '../../shared/host-volume-capacity.js';
 
 const percent = z.number().min(0).max(100).nullable();
 const resource = z.strictObject({ cpuPercent: percent, memoryPercent: percent, rootDiskPercent: percent });
@@ -74,7 +75,8 @@ export type MonitoringSample = z.infer<typeof sample>;
 export type MonitoringLive = z.infer<typeof live>;
 
 const metric = z.object({ avg: z.number(), min: z.number(), max: z.number(), count: z.number().int().positive() }).nullable();
-const telemetrySelection = z.string().regex(/^(?:catalog|load|(?:volume|network|disk):[0-9a-f]{16})$/u);
+const telemetrySelection = z.union([z.literal(hostVolumeTotalKey), z.string().regex(/^(?:catalog|load|(?:volume|network|disk):[0-9a-f]{16})$/u)]);
+export const monitoringTelemetryChoiceLimit = 26;
 export const monitoringQuery = z.object({ days: z.enum(['1', '7', '30']).default('1'), telemetry: telemetrySelection.optional() });
 export const monitoringResponse = z.object({
   policy: monitoringPolicy,
@@ -83,7 +85,7 @@ export const monitoringResponse = z.object({
   live: live.extend({ receivedAt: epoch, stale: z.boolean() }).nullable(),
   historical: z.array(z.object({ at: epoch, spanSeconds: z.number().int(), cpu: metric, memory: metric, disk: metric })),
   telemetryHistory: z.object({
-    choices: z.array(z.object({ key: telemetrySelection, name: z.string() })).max(25),
+    choices: z.array(z.object({ key: telemetrySelection, name: z.string() })).max(monitoringTelemetryChoiceLimit),
     points: z.array(z.object({ at: epoch, spanSeconds: z.number().int(), metrics: z.array(metric).max(6) })).max(4_321),
   }).optional(),
   events: z.array(z.object({ id: z.uuid(), key: z.string(), state: z.enum(['fault', 'recovered']), at: epoch })),

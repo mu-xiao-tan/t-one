@@ -429,13 +429,19 @@ it('reads scoped monitoring history, selects samples across a gap, and distingui
   ]);
 });
 
-it('separates latest interface traffic, cumulative bytes and link speed from its historical series', async () => {
+it('shows latest capacity totals and individual volumes and keeps each telemetry history source distinct', async () => {
   const user = userEvent.setup();
   const key = 'network:0123456789abcdef';
   const ethernet = { id: '0123456789abcdef', name: 'Ethernet', rxBytes: 1024, txBytes: 0,
     rxBytesPerSecond: 0, txBytesPerSecond: null, rxLinkBitsPerSecond: 1_000_000_000, txLinkBitsPerSecond: null };
+  const rootKey = 'volume:0123456789abcdef';
+  const totalKey = 'volume:total';
+  const volumes = [
+    { id: rootKey.slice(7), name: 'C:', totalBytes: 2048, usedBytes: 1024 },
+    { id: '1234567890abcdef', name: 'D:', totalBytes: 6144, usedBytes: 1024 },
+  ];
   const fresh = { at: monitorEnd, receivedAt: monitorEnd, stale: false, revision: 3, resources: { cpuPercent: 20, memoryPercent: null, rootDiskPercent: null },
-    processes: { complete: true, cpu: [], memory: [], tracked: [] }, probes: [], telemetry: { load: null, interfaces: [ethernet], volumes: [], diskIo: [] } };
+    processes: { complete: true, cpu: [], memory: [], tracked: [] }, probes: [], telemetry: { load: null, interfaces: [ethernet], volumes, diskIo: [] } };
   const data = { os: 'windows', windowEnd: monitorEnd, policy: monitorPolicy, live: fresh, historical: [], events: [] } satisfies MonitoringData;
   const requests = await renderAgent({
     initial: state({ os: 'windows', state: 'online', monitoringSupported: true }),
@@ -443,11 +449,15 @@ it('separates latest interface traffic, cumulative bytes and link speed from its
       const url = new URL(request.url);
       if (!url.pathname.endsWith(monitoringPath)) return;
       const selection = url.searchParams.get('telemetry');
-      const choices = selection === 'catalog' ? [{ key, name: 'Ethernet' }, { key: 'disk:0123456789abcdef', name: 'Disk 0' }] : [];
-      const points = selection === key ? [{ at: monitorEnd - 60_000, spanSeconds: 60, metrics: [
-        { avg: 1024, min: 1024, max: 1024, count: 1 }, null, null, null, null, null,
-      ] }] : [];
-      return Response.json({ data: { ...data, telemetryHistory: { choices, points } } });
+      const choices = selection === 'catalog' ? [
+        { key, name: 'Ethernet' }, { key: totalKey, name: totalKey }, { key: rootKey, name: 'C:' }, { key: 'disk:0123456789abcdef', name: 'Disk 0' },
+      ] : [];
+      const values = selection === key ? [1024, null, null, null, null, null]
+        : selection === totalKey ? [37.5, 3072, 8192] : selection === rootKey ? [75, 1536, 2048] : [];
+      const points = values.length ? [{ at: monitorEnd - 60_000, spanSeconds: 60,
+        metrics: values.map((value) => value === null ? null : { avg: value, min: value, max: value, count: 1 }) }] : [];
+      const live = url.searchParams.get('days') === '7' ? { ...fresh, telemetry: { ...fresh.telemetry, volumes: [] } } : fresh;
+      return Response.json({ data: { ...data, live, telemetryHistory: { choices, points } } });
     },
   });
   const latest = within(await screen.findByRole('region', { name: 'Latest monitoring report' }));
@@ -457,14 +467,39 @@ it('separates latest interface traffic, cumulative bytes and link speed from its
   expect(latest.getByText('Received since counter start').nextElementSibling).toHaveTextContent('1 KiB');
   expect(latest.getByText('Reported receive link speed').nextElementSibling).toHaveTextContent('1 Gbit/s');
   expect(latest.getByText(/Linux load averages do not apply to Windows/u)).toBeVisible();
+  const total = within(latest.getByText('Reported volume total').closest('li')!);
+  expect(total.getByText('Used space').nextElementSibling).toHaveTextContent('2 KiB');
+  expect(total.getByText('Total capacity').nextElementSibling).toHaveTextContent('8 KiB');
+  expect(total.getByText('Used capacity (%)').nextElementSibling).toHaveTextContent('25%');
+  expect(within(latest.getByText('C:').closest('li')!).getByText('Used capacity (%)').nextElementSibling).toHaveTextContent('50%');
+  expect(within(latest.getByText('D:').closest('li')!).getByText('Total capacity').nextElementSibling).toHaveTextContent('6 KiB');
   const trends = within(screen.getByRole('region', { name: 'Host telemetry trends' }));
   const graph = await trends.findByRole('img', { name: 'Interface: Ethernet' });
   expect(within(graph.closest('figure')!).getByText('Avg 1 KiB/s · Min 1 KiB/s · Max 1 KiB/s')).toBeVisible();
-  await user.click(trends.getByRole('combobox', { name: 'Metric source' }));
+  const source = trends.getByRole('combobox', { name: 'Metric source' });
+  await user.click(source);
+  await user.click(await screen.findByRole('option', { name: 'Reported volume total' }));
+  const totalGraph = await trends.findByRole('img', { name: 'Reported volume total' });
+  expect(within(totalGraph.closest('figure')!).getByText('Avg 3 KiB · Min 3 KiB · Max 3 KiB')).toBeVisible();
+  expect(trends.getByText('Avg 37.5% · Min 37.5% · Max 37.5%')).toBeVisible();
+  await user.click(source);
+  await user.click(await screen.findByRole('option', { name: 'Volume: C:' }));
+  const volumeGraph = await trends.findByRole('img', { name: 'Volume: C:' });
+  expect(within(volumeGraph.closest('figure')!).getByText('Avg 1.5 KiB · Min 1.5 KiB · Max 1.5 KiB')).toBeVisible();
+  expect(trends.getByText('Avg 75% · Min 75% · Max 75%')).toBeVisible();
+  await user.click(source);
   await user.click(await screen.findByRole('option', { name: 'Disk: Disk 0' }));
   expect(await trends.findByText('No readings for this metric source in the selected period.')).toBeVisible();
   expect(trends.queryByRole('img', { name: 'Interface: Ethernet' })).not.toBeInTheDocument();
   expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=disk%3A0123456789abcdef`);
+  expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=volume%3Atotal`);
+  expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=volume%3A0123456789abcdef`);
+
+  await user.click(screen.getByRole('combobox', { name: 'History range' }));
+  await user.click(await screen.findByRole('option', { name: 'Last 7 days' }));
+  const volumesHeading = await screen.findByRole('heading', { name: 'Volume capacity' });
+  await waitFor(() => expect(volumesHeading.nextElementSibling).toHaveTextContent('No readings available.'));
+  expect(within(screen.getByRole('region', { name: 'Latest monitoring report' })).queryByText('Reported volume total')).not.toBeInTheDocument();
 });
 
 it('saves a scoped policy without fabricating an Agent acknowledgement', async () => {

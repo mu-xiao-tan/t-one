@@ -4,6 +4,7 @@ import {
   type MonitoringBatch, type MonitoringInput, type MonitoringLive, type MonitoringPolicy, type MonitoringTelemetry,
 } from '../routes/host-agent-monitoring-schemas.js';
 import { recordMonitoringAlerts } from './host-agent-monitor-alerts.js';
+import { syncAgentInventoryVolumes } from './host-agent-inventory.js';
 import { monitoringHistory, storeMonitoringSamples } from './host-agent-monitor-history.js';
 import { monitoringTelemetryHistory } from './host-agent-telemetry-history.js';
 import { agentError, digest, maxConfigRevision, type Binding } from './host-agent-state.js';
@@ -73,6 +74,9 @@ export async function storeMonitoring(tx: DatabaseConnection, binding: Pick<Bind
         const observation = currentObservation(policy, normalize(live));
         const values = { at: live.at, receivedAt: now, revision: live.revision, observation };
         await repo.upsertOne({ filter: { bindingId }, create: { bindingId, serverId, ...values }, update: values });
+        if (observation.telemetry?.volumes.length) {
+          await syncAgentInventoryVolumes(tx, serverId, observation.telemetry.volumes, now);
+        }
         await recordMonitoringAlerts(tx, { serverId, bindingId, policy, live: observation, receivedAt: now, previousObservationAt: previous ? Number(previous.at) : undefined });
       }
     }

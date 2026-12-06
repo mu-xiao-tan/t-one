@@ -35,6 +35,7 @@ for (const width of [375, 400]) {
     const serverUrl = url(`servers/${serverId}`);
     await page.goto(serverUrl);
     const server = page.getByRole('dialog', { name: serverName, exact: true });
+    await server.getByRole('tab', { name: 'Relations' }).click();
     const deployments = server.getByRole('region', { name: 'Domain deployments' });
     await expect(deployments.getByText('No domain deployments yet.')).toBeVisible();
     await deployments.getByRole('button', { name: 'New deployment' }).click();
@@ -56,6 +57,7 @@ for (const width of [375, 400]) {
     await expect(page).toHaveURL(serverUrl);
     await expect(dockers.getByText('nginx:stable')).toBeVisible();
 
+    await server.getByRole('tab', { name: 'Maintenance' }).click();
     const maintenance = server.getByRole('region', { name: 'Manual maintenance' });
     await maintenance.getByRole('button', { name: 'Record maintenance' }).click();
     const form = page.getByRole('dialog', { name: 'Manual maintenance' });

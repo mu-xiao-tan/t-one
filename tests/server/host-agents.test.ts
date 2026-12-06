@@ -222,7 +222,7 @@ test('replaces complete IP sets only while server inventory synchronization is e
     cpu: 12, memoryBytes: 8_500_000_000, systemDiskBytes: 128_000_000_000, os: 'Debian GNU/Linux 13', architecture: 'amd64', kernel: '6.12.1',
   };
   const beat = (inventoryProfile: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), inventoryProfile }, credential));
-  expect((await write({ publicIps: ['8.8.8.8', '1.1.1.1'], privateIps: ['10.0.0.2'], bandwidth: 100, notes: '手工备注' })).status).toBe(200);
+  expect((await write({ publicIps: ['8.8.8.8', '1.1.1.1'], privateIps: ['10.0.0.2'], bandwidth: 100, disk: 256, notes: '手工备注' })).status).toBe(200);
   expect((await beat(profile)).status).toBe(200);
   expect(await ledger()).toMatchObject({ data: { agentInventorySync: false, publicIps: ['8.8.8.8', '1.1.1.1'], privateIps: ['10.0.0.2'], agentNotes: null } });
   expect((await write({ agentNotes: 'not a device report' })).status).toBe(403);
@@ -230,7 +230,7 @@ test('replaces complete IP sets only while server inventory synchronization is e
   expect((await write({ agentInventorySync: true })).status).toBe(200);
   expect((await beat(profile)).status).toBe(200);
   expect(await ledger()).toMatchObject({ data: {
-    publicIps: ['2001:4860:4860::8888', '9.9.9.9'], privateIps: ['10.0.0.3', 'fd00::3'], cpu: 12, memory: 8.5, disk: 128,
+    publicIps: ['2001:4860:4860::8888', '9.9.9.9'], privateIps: ['10.0.0.3', 'fd00::3'], cpu: 12, memory: 8.5, disk: 256,
     os: 'Debian GNU/Linux 13', agentNotes: 'Architecture: amd64\nKernel: 6.12.1', bandwidth: 100, notes: '手工备注',
   } });
   expect(await ledger(`/inventory/servers/${otherId}`)).toMatchObject({ data: { cpu: null, agentNotes: null } });
@@ -244,6 +244,44 @@ test('replaces complete IP sets only while server inventory synchronization is e
   expect((await write({ agentInventorySync: false })).status).toBe(200);
   expect((await beat(profile)).status).toBe(200);
   expect(await ledger()).toMatchObject({ data: { agentInventorySync: false, publicIps: [], privateIps: [] } });
+});
+
+test('uses one fresh volume snapshot for the inventory total and notes without replacing them with legacy or backfilled disk data', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const id = await createServer(admin, 'Multi-volume inventory');
+  const credential = await enroll(request, (await createInvite(admin, id)).token);
+  const ledger = `/inventory/servers/${id}`;
+  const write = (values: Record<string, unknown>) => admin.fetch(ledger, browserRequest({ values }, 'PATCH'));
+  const beat = (kernel: string) => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), inventoryProfile: {
+    cpu: 2, architecture: 'amd64', os: 'Test Linux', kernel, systemDiskBytes: 40e9,
+  } }, credential));
+  const volumes = [
+    { id: '1111111111111111', name: '/', totalBytes: 40e9, usedBytes: 20e9 },
+    { id: '2222222222222222', name: '/data', totalBytes: 60e9, usedBytes: 15e9 },
+  ];
+  const now = Date.now();
+  const report = (at: number, reportVolumes: typeof volumes) => request('/hostAgents/v1/monitoring', deviceRequest({
+    id: randomUUID(), samples: [], live: { at, revision: 0, resources: null, probes: [],
+      processes: { complete: true, cpu: [], memory: [], tracked: [] },
+      telemetry: { load: null, volumes: reportVolumes, interfaces: [], diskIo: [] } },
+  }, credential));
+  const read = async () => (await admin.fetch(ledger)).json();
+  expect((await write({ disk: 200 })).status).toBe(200);
+  expect((await beat('6.12.1')).status).toBe(200);
+  expect((await report(now - 4, volumes)).status).toBe(200);
+  expect(await read()).toMatchObject({ data: { disk: 200, agentNotes: null } });
+
+  expect((await write({ agentInventorySync: true })).status).toBe(200);
+  expect((await beat('6.12.1')).status).toBe(200);
+  expect(await read()).toMatchObject({ data: { disk: 200 } });
+  expect((await report(now - 2, volumes)).status).toBe(200);
+  expect(await read()).toMatchObject({ data: { disk: 100, agentNotes: 'Architecture: amd64\nKernel: 6.12.1\n\n/  20 / 40 GB\n/data  15 / 60 GB' } });
+  expect((await beat('6.12.2')).status).toBe(200);
+  expect((await report(now - 3, volumes.slice(0, 1))).status).toBe(200);
+  expect((await report(now - 1, [])).status).toBe(200);
+  expect(await read()).toMatchObject({ data: { disk: 100, agentNotes: 'Architecture: amd64\nKernel: 6.12.2\n\n/  20 / 40 GB\n/data  15 / 60 GB' } });
+  const list = await admin.fetch('/inventory/servers?q=Multi-volume');
+  expect(await list.json()).toMatchObject({ data: [{ id, disk: 100 }] });
 });
 
 test('acknowledges monitoring replays only for the device and keeps backfill out of current state', async ({ testApp, request }) => {
@@ -318,38 +356,85 @@ test('keeps expanded minute history separate from latest data and compacts only 
   const options = (body: unknown) => deviceRequest(body, credential);
   expect(await (await request('/hostAgents/v1/heartbeat', options(ping()))).json()).toMatchObject({ data: { monitoring: { telemetryVersion: 1 } } });
   const now = Date.now();
-  const at = Math.floor((now - 6 * 86_400_000) / 600_000) * 600_000;
+  const at = Math.floor((now - 3_600_000) / 600_000) * 600_000;
   const key = 'network:1234567890abcdef';
   const ethernet = { id: key.slice(8), name: 'eth0', rxBytes: 65_536, txBytes: 0,
     rxBytesPerSecond: 0, txBytesPerSecond: null, rxLinkBitsPerSecond: 1_000_000_000, txLinkBitsPerSecond: 1_000_000_000 };
-  const telemetry = { load: { one: 1, five: 2, fifteen: 3 }, volumes: [{ id: '1234567890abcdef', name: '/', totalBytes: 100, usedBytes: 25 }],
+  const root = { id: '1234567890abcdef', name: '/', totalBytes: 100, usedBytes: 100 };
+  const storage = { id: '0123456789abcdef', name: '/data', totalBytes: 300, usedBytes: 0 };
+  const telemetry = { load: { one: 1, five: 2, fifteen: 3 }, volumes: [root, storage],
     interfaces: [ethernet], diskIo: [{ id: '1234567890abcdef', name: 'sda', readBytesPerSecond: null, writeBytesPerSecond: 3 }] };
   const resources = { cpuPercent: 20, memoryPercent: 21, rootDiskPercent: 25 };
   const send = (body: unknown) => request('/hostAgents/v1/monitoring', options(body));
   const latest = { at: now, revision: 0, resources, telemetry, processes: { complete: true, cpu: [], memory: [], tracked: [] }, probes: [] };
   const historyAt = (index: number) => at + 60_000 * index;
+  const volumes = [telemetry.volumes, [], [{ ...root, usedBytes: 0 }, { ...storage, usedBytes: 100 }]];
   const batch = { id: randomUUID(), live: latest, samples: [0, null, 30].map((rate, i) => ({ at: historyAt(i), ...resources,
-    telemetry: { ...telemetry, interfaces: [{ ...ethernet, rxBytesPerSecond: rate }] } })) };
+    telemetry: { ...telemetry, volumes: volumes[i], interfaces: [{ ...ethernet, rxBytesPerSecond: rate }] } })) };
   expect((await send({ ...batch, samples: [{ at, ...resources, telemetry: { ...telemetry, interfaces: [ethernet, ethernet] } }] })).status).toBe(400);
-  expect((await send({ ...batch, samples: [{ at, ...resources, telemetry: { ...telemetry, volumes: [{ ...telemetry.volumes[0], usedBytes: 101 }] } }] })).status).toBe(400);
+  expect((await send({ ...batch, samples: [{ at, ...resources, telemetry: { ...telemetry, volumes: [{ ...root, usedBytes: 101 }] } }] })).status).toBe(400);
   expect((await send(batch)).status).toBe(200);
   expect((await send(batch)).status).toBe(200);
   await reason(await send({ ...batch, samples: batch.samples.slice(1) }), 409, 'HOST_AGENT_MONITORING_BATCH_MISMATCH');
-  const read = (query: string) => admin.fetch(`${path(id)}/monitoring?days=30&telemetry=${encodeURIComponent(query)}`);
+  const read = (query: string, days = 30) => admin.fetch(`${path(id)}/monitoring?days=${days}&telemetry=${encodeURIComponent(query)}`);
+  const totalKey = 'volume:total';
+  const rootKey = 'volume:1234567890abcdef';
   const liveAndCatalog = await read('catalog');
   expect(liveAndCatalog.status).toBe(200);
   expect(await liveAndCatalog.json()).toMatchObject({ data: { os: 'linux', live: { telemetry, stale: false }, telemetryHistory: { points: [], choices: expect.arrayContaining([
-    { key, name: 'eth0' }, { key: 'volume:1234567890abcdef', name: '/' }, { key: 'disk:1234567890abcdef', name: 'sda' }, { key: 'load', name: 'load' },
+    { key, name: 'eth0' }, { key: rootKey, name: '/' }, { key: 'volume:0123456789abcdef', name: '/data' },
+    { key: totalKey, name: totalKey }, { key: 'disk:1234567890abcdef', name: 'sda' }, { key: 'load', name: 'load' },
   ]) } } });
   const fixed = (value: number) => ({ avg: value, min: value, max: value, count: 3 });
   const point = { at, spanSeconds: 600, metrics: [{ avg: 15, min: 0, max: 30, count: 2 }, null, fixed(65_536), fixed(0), fixed(1_000_000_000), fixed(1_000_000_000)] };
   expect(await (await read(key)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [point] }, historical: [{ at, cpu: { avg: 20, count: 3 } }] } });
+  const capacityPoint = (time: number, spanSeconds: number, count: number) => ({ at: time, spanSeconds, metrics: [
+    { avg: 25, min: 25, max: 25, count }, { avg: 100, min: 100, max: 100, count }, { avg: 400, min: 400, max: 400, count },
+    null, null, null,
+  ] });
+  expect(await (await read(totalKey, 1)).json()).toMatchObject({ data: { telemetryHistory: {
+    choices: [], points: [capacityPoint(at, 60, 1), capacityPoint(historyAt(2), 60, 1)],
+  } } });
+  const totalPoint = capacityPoint(at, 600, 2);
+  expect(await (await read(totalKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [totalPoint] } } });
+  const rootPoint = { at, spanSeconds: 600, metrics: [
+    { avg: 50, min: 0, max: 100, count: 2 }, { avg: 50, min: 0, max: 100, count: 2 }, { avg: 100, min: 100, max: 100, count: 2 },
+    null, null, null,
+  ] };
+  expect(await (await read(rootKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [rootPoint] } } });
   const db = app.container.resolve(databaseManagerToken);
-  await compactMonitoring(db, now + 2 * 86_400_000);
+  await compactMonitoring(db, now + 8 * 86_400_000);
   expect(await (await read(key)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [point] } } });
+  expect(await (await read(totalKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [totalPoint] } } });
+  expect(await (await read(rootKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [rootPoint] } } });
   expect(await db.query().selectFrom('infraHostTelemetrySamples').where('serverId', '=', id).exists()).toBe(false);
+  expect(await (await read('catalog')).json()).toMatchObject({ data: { telemetryHistory: { choices: expect.arrayContaining([{ key: totalKey, name: totalKey }]) } } });
+
+  const dimensions = Array.from({ length: 8 }, (_, i) => ({ id: i.toString(16).padStart(16, '0'), name: `local-${i}` }));
+  const fullTelemetry = {
+    load: telemetry.load,
+    volumes: dimensions.map((dimension) => ({ ...dimension, totalBytes: 400, usedBytes: 0 })),
+    interfaces: dimensions.map((dimension) => ({ ...ethernet, ...dimension })),
+    diskIo: dimensions.map((dimension) => ({ ...dimension, readBytesPerSecond: null, writeBytesPerSecond: null })),
+  };
+  const fullSample = { at: Math.floor(now / 60_000) * 60_000 - 60_000, ...resources, telemetry: fullTelemetry };
+  expect((await send({ id: randomUUID(), samples: [fullSample] })).status).toBe(200);
+  const fullCatalog = (await (await read('catalog')).json()).data.telemetryHistory.choices;
+  expect(fullCatalog).toHaveLength(26);
+  expect(fullCatalog).toEqual(expect.arrayContaining([
+    { key: 'load', name: 'load' }, { key: totalKey, name: totalKey },
+    ...['volume', 'network', 'disk'].flatMap((kind) => dimensions.map(({ id, name }) => ({ key: `${kind}:${id}`, name }))),
+  ]));
+  expect(await (await read(totalKey, 1)).json()).toMatchObject({ data: { telemetryHistory: { points: [{
+    at: fullSample.at, spanSeconds: 60, metrics: [
+      { avg: 0, min: 0, max: 0, count: 1 }, { avg: 0, min: 0, max: 0, count: 1 }, { avg: 3200, min: 3200, max: 3200, count: 1 },
+      null, null, null,
+    ],
+  }] } } });
+
   await compactMonitoring(db, now + 31 * 86_400_000);
   expect(await (await read(key)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [] } } });
+  expect(await (await read(totalKey)).json()).toMatchObject({ data: { telemetryHistory: { choices: [], points: [] } } });
 });
 
 test('keeps only the latest accepted resource snapshot and ages it independently of liveness', async ({ app, testApp, request }) => {

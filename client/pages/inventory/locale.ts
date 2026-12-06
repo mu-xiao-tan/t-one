@@ -3,7 +3,8 @@ import { inventory, inventoryKinds } from '../../../shared/inventory.js';
 
 const fieldLabels = (language: 0 | 1) => Object.fromEntries(
   inventoryKinds.map((kind) => [kind, Object.fromEntries(
-    inventory[kind].fields.map(({ key, label }) => [key, label[language]]),
+    inventory[kind].fields.map(({ key, label }) => [key, kind === 'servers' && key === 'disk'
+      ? (language === 0 ? 'Total disk capacity (GB)' : '磁盘总容量 (GB)') : label[language]]),
   )]),
 );
 
@@ -28,6 +29,9 @@ export const inventoryEnUS = {
     title: 'Servers', description: 'Track hosts, their access references, renewal dates, and completed maintenance.',
     new: 'New server', edit: 'Edit server', detail: 'Server details',
     search: 'Search servers', empty: 'No servers yet.',
+    detailTabs: { access: 'Access', maintenance: 'Maintenance', agent: 'Agent connection', monitoring: 'Monitoring' },
+    monitoringUnbound: 'Monitoring is available after an Agent is bound to this server.',
+    monitoringUnsupported: 'This Agent does not provide monitoring samples.',
   },
   domains: {
     title: 'Domain names', description: 'Maintain domain registrations, DNS providers, and renewals.',
@@ -70,7 +74,8 @@ export const inventoryEnUS = {
   selectAll: 'Select all eligible records on this page', selectRow: 'Select {{name}}',
   notesHint: 'Do not include passwords, API keys, or other credentials.',
   ipsHint: 'Enter one IP address per line or separate addresses with commas.',
-  agentInventorySyncHint: 'The Agent replaces the full public and private IP lists and updates detected CPU, memory, system disk, and OS. Addresses behind NAT may not be visible to the Agent.',
+  agentInventorySyncHint: 'The Agent replaces the public and private IP lists and updates CPU, memory, monitored local volume capacity, and OS. Addresses behind NAT may not be visible to the Agent.',
+  agentDiskNotesHint: 'Disk volumes: used space / total capacity.',
   dockerHint: 'For reference only. This text is not executed.',
   choiceSearch: 'Search choices', choose: 'Choose records', chooseOne: 'Choose a record',
   noChoices: 'No matching choices.', unavailableChoice: 'Unavailable selection',
@@ -176,6 +181,9 @@ export const inventoryZhCN: LocaleResource<typeof inventoryEnUS> = {
   servers: {
     title: '服务器', description: '记录服务器、访问标识、到期日期及已完成的维护。',
     new: '新增服务器', edit: '编辑服务器', detail: '服务器详情', search: '搜索服务器', empty: '暂无服务器。',
+    detailTabs: { access: '访问', maintenance: '维护', agent: 'Agent 连接', monitoring: '监控' },
+    monitoringUnbound: '此服务器绑定 Agent 后可查看监控。',
+    monitoringUnsupported: '此 Agent 不提供监控采样。',
   },
   domains: {
     title: '主域名', description: '维护域名注册、DNS 服务商和续费记录。',
@@ -215,7 +223,8 @@ export const inventoryZhCN: LocaleResource<typeof inventoryEnUS> = {
   selectAll: '全选本页可批量操作的记录', selectRow: '选择 {{name}}',
   notesHint: '请勿填写密码、API 密钥或其他凭据。',
   ipsHint: '每行输入一个 IP 地址，也可以用逗号分隔。',
-  agentInventorySyncHint: '开启后，Agent 会替换全部公网及内网 IP，并更新检测到的 CPU、内存、系统盘和系统版本。Agent 可能无法看到 NAT 外侧的地址。',
+  agentInventorySyncHint: '开启后，Agent 会替换公网及内网 IP，并更新 CPU、内存、已采集本机卷容量及系统版本。Agent 可能无法看到 NAT 外侧的地址。',
+  agentDiskNotesHint: '逐卷用量：已用空间 / 总容量。',
   dockerHint: '仅作参考，不会执行此处的文本。',
   choiceSearch: '搜索选项', choose: '选择记录', chooseOne: '选择一条记录',
   noChoices: '没有匹配的选项。', unavailableChoice: '所选记录不可用',

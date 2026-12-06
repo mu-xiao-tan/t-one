@@ -1,10 +1,11 @@
 import type { DatabaseConnection, DatabaseManager, RepositoryFilter, RepositoryRecord } from '@nocobase/db';
-import { monitoringDay, monitoringMinute, type MonitoringSample, type MonitoringTelemetry } from '../routes/host-agent-monitoring-schemas.js';
+import { hostVolumeTotalKey, sumHostVolumes } from '../../shared/host-volume-capacity.js';
+import { monitoringDay, monitoringMinute, monitoringTelemetryChoiceLimit, type MonitoringSample, type MonitoringTelemetry } from '../routes/host-agent-monitoring-schemas.js';
 
 const samples = 'infraHostTelemetrySamples';
 const rollups = 'infraHostTelemetryRollups';
 const tenMinutes = 10 * monitoringMinute;
-const catalogLimit = 25;
+const catalogLimit = monitoringTelemetryChoiceLimit - 1;
 
 type Values = (number | null)[];
 type Aggregate = { sum: number; min: number; max: number; count: number };
@@ -17,6 +18,12 @@ function* readings(telemetry: MonitoringTelemetry) {
   if (telemetry.load) {
     const { one, five, fifteen } = telemetry.load;
     yield { key: 'load', label: 'load', values: [one, five, fifteen] satisfies Values };
+  }
+  const volumeTotal = sumHostVolumes(telemetry.volumes);
+  // 按同一分钟的卷采样合计，不能用各卷汇总桶的极值或百分比倒推。
+  if (volumeTotal) {
+    const { usedBytes, totalBytes } = volumeTotal;
+    yield { key: hostVolumeTotalKey, label: hostVolumeTotalKey, values: [100 * usedBytes / totalBytes, usedBytes, totalBytes] satisfies Values };
   }
   for (const row of telemetry.volumes) {
     yield { key: `volume:${row.id}`, label: row.name, values: [100 * row.usedBytes / row.totalBytes, row.usedBytes, row.totalBytes] satisfies Values };
@@ -69,6 +76,7 @@ function add(metrics: Metrics, values: Values) {
 async function catalog(db: DatabaseConnection, table: string, bindingId: string, start: number, now: number) {
   const rows = await db.query.selectFrom(table).select(({ fn }) => ['key', fn.max('at').as('latest')])
     .where('bindingId', '=', bindingId).where('at', '>=', start).where('at', '<=', now)
+    .where('key', '!=', hostVolumeTotalKey)
     .groupBy('key').orderBy('latest', 'desc').orderBy('key', 'asc').limit(catalogLimit).execute<{ key: string; latest: number | string }>();
   if (!rows.length) return [];
   const labels = await db.query.selectFrom(table).select(['key', 'label', 'at']).where('bindingId', '=', bindingId)
@@ -82,12 +90,19 @@ export async function monitoringTelemetryHistory(db: DatabaseConnection, binding
   const width = days === 1 ? monitoringMinute : tenMinutes;
   const start = Math.floor((now - days * monitoringDay) / width) * width;
   if (selection === 'catalog') {
-    const [recent, archived] = await Promise.all([
+    const tables = days === 1 ? [samples] : [samples, rollups];
+    const [recent, archived, volumeTotals] = await Promise.all([
       catalog(db, samples, bindingId, start, now), days === 1 ? [] : catalog(db, rollups, bindingId, start, now),
+      Promise.all(tables.map((table) => db.query.selectFrom(table).where('bindingId', '=', bindingId)
+        .where('key', '=', hostVolumeTotalKey).where('at', '>=', start).where('at', '<=', now).exists())),
     ]);
     const unique = new Map([...archived, ...recent].map(({ key, name, at }) => [key, { key, name, at }]));
     const choices = [...unique.values()].sort((a, b) => b.at - a.at || a.key.localeCompare(b.key)).slice(0, catalogLimit)
       .map(({ key, name }) => ({ key, name }));
+    if (volumeTotals.some(Boolean)) {
+      const firstVolume = choices.findIndex(({ key }) => key.startsWith('volume:'));
+      choices.splice(firstVolume < 0 ? choices.length : firstVolume, 0, { key: hostVolumeTotalKey, name: hostVolumeTotalKey });
+    }
     return { choices, points: [] };
   }
   const filter: RepositoryFilter<DimensionRow> = (f) => f.and([

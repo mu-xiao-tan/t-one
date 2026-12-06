@@ -1,5 +1,6 @@
 import { useTranslation } from '@nocobase/i18n/client';
 import { useId, type ReactNode } from 'react';
+import { sumHostVolumes } from '../../../shared/host-volume-capacity.js';
 import type { MonitoringTelemetry } from './monitoring-model.js';
 import { useTelemetryFormat } from './telemetry-format.js';
 
@@ -13,6 +14,11 @@ export function LatestHostTelemetry({ telemetry, windows, stale }: {
   const format = useTelemetryFormat();
   if (!telemetry) return <p className='text-sm text-muted-foreground'>{t('agentTelemetry.unavailable')}</p>;
   if (stale) return <p className='text-sm text-muted-foreground'>{t('agentTelemetry.stale')}</p>;
+  const volumeTotal = sumHostVolumes(telemetry.volumes);
+  const volumeReadings = ({ totalBytes, usedBytes }: { readonly totalBytes: number; readonly usedBytes: number }): readonly Reading[] => [
+    [t('agentTelemetry.used'), format.bytes(usedBytes)], [t('agentTelemetry.total'), format.bytes(totalBytes)],
+    [t('agentTelemetry.usedPercent'), format.percent(100 * usedBytes / totalBytes)],
+  ];
   return (
     <section aria-labelledby={headingId} className='flex min-w-0 flex-col gap-2'>
       <h6 id={headingId} className='text-sm font-medium'>{t('agentTelemetry.latest')}</h6>
@@ -27,10 +33,8 @@ export function LatestHostTelemetry({ telemetry, windows, stale }: {
             ]} />
           )}
         </div>
-        <ReadingGroup label={t('agentTelemetry.volumes')} rows={telemetry.volumes} values={({ totalBytes, usedBytes }) => [
-          [t('agentTelemetry.used'), format.bytes(usedBytes)], [t('agentTelemetry.total'), format.bytes(totalBytes)],
-          [t('agentTelemetry.usedPercent'), format.percent(100 * usedBytes / totalBytes)],
-        ]} />
+        <ReadingGroup label={t('agentTelemetry.volumes')} rows={telemetry.volumes} values={volumeReadings}
+          summary={volumeTotal && { label: t('agentTelemetry.volumeTotal'), values: volumeReadings(volumeTotal) }} />
         <ReadingGroup label={t('agentTelemetry.interfaces')} rows={telemetry.interfaces} values={(row) => [
           [t('agentTelemetry.rxRate'), format.rate(row.rxBytesPerSecond)], [t('agentTelemetry.txRate'), format.rate(row.txBytesPerSecond)],
           [t('agentTelemetry.rxBytes'), format.bytes(row.rxBytes)], [t('agentTelemetry.txBytes'), format.bytes(row.txBytes)],
@@ -46,10 +50,11 @@ export function LatestHostTelemetry({ telemetry, windows, stale }: {
 
 type Reading = readonly [label: string, value: ReactNode];
 
-function ReadingGroup<T extends { readonly id: string; readonly name: string }>({ label, rows, values }: {
+function ReadingGroup<T extends { readonly id: string; readonly name: string }>({ label, rows, values, summary }: {
   readonly label: string;
   readonly rows: readonly T[];
   readonly values: (row: T) => readonly Reading[];
+  readonly summary?: { readonly label: string; readonly values: readonly Reading[] };
 }) {
   const { t } = useTranslation();
   return (
@@ -57,15 +62,20 @@ function ReadingGroup<T extends { readonly id: string; readonly name: string }>(
       <h6 className='mb-2 text-sm font-medium'>{label}</h6>
       {rows.length ? (
         <ul className='divide-y text-sm'>
-          {rows.map((row) => (
-            <li key={row.id} className='flex min-w-0 flex-col gap-1 py-2 first:pt-0 last:pb-0'>
-              <p className='font-medium wrap-anywhere'>{row.name}</p>
-              <Readings values={values(row)} />
-            </li>
-          ))}
+          {summary ? <ReadingRow label={summary.label} values={summary.values} /> : null}
+          {rows.map((row) => <ReadingRow key={row.id} label={row.name} values={values(row)} />)}
         </ul>
       ) : <p className='text-sm text-muted-foreground'>{t('agentTelemetry.unavailableCategory')}</p>}
     </div>
+  );
+}
+
+function ReadingRow({ label, values }: { readonly label: string; readonly values: readonly Reading[] }) {
+  return (
+    <li className='flex min-w-0 flex-col gap-1 py-2 first:pt-0 last:pb-0'>
+      <p className='font-medium wrap-anywhere'>{label}</p>
+      <Readings values={values} />
+    </li>
   );
 }
 

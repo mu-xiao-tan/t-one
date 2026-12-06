@@ -2,6 +2,7 @@ import { useTranslation } from '@nocobase/i18n/client';
 import { useId, useState } from 'react';
 import { FieldLabel } from '#components/ui/field';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '#components/ui/select';
+import { hostVolumeTotalKey } from '../../../shared/host-volume-capacity.js';
 import { ReadFeedback } from '../inventory/feedback.js';
 import { useMonitoring, type MonitoringDays, type TelemetryChoice } from './monitoring-model.js';
 import { TelemetryLineChart } from './monitoring-trend.js';
@@ -17,8 +18,9 @@ export function HostTelemetryTrends({ serverId, days, choices }: {
   const selectId = useId();
   const [selected, setSelected] = useState<string>();
   const items = choices.map(({ key, name }) => ({ value: key, label: key === 'load' ? t('agentTelemetry.load')
-    : key.startsWith('volume:') ? t('agentTelemetry.volume', { name })
-      : key.startsWith('network:') ? t('agentTelemetry.network', { name }) : t('agentTelemetry.disk', { name }) }));
+    : key === hostVolumeTotalKey ? t('agentTelemetry.volumeTotal')
+      : key.startsWith('volume:') ? t('agentTelemetry.volume', { name })
+        : key.startsWith('network:') ? t('agentTelemetry.network', { name }) : t('agentTelemetry.disk', { name }) }));
   const choice = items.find(({ value }) => value === selected) ?? items[0];
   return (
     <section aria-labelledby={headingId} className='flex min-w-0 flex-col gap-2'>
@@ -67,7 +69,7 @@ function SelectedTelemetryTrend({ serverId, days, selection, label }: {
   if (selection.startsWith('volume:')) return (
     <div className='grid min-w-0 gap-2 lg:grid-cols-2'>
       {graph(t('agentTelemetry.usedPercent'), [[0, t('agentTelemetry.usedPercent')]], 'percent')}
-      {graph(t('agentTelemetry.volumes'), [[1, t('agentTelemetry.used')], [2, t('agentTelemetry.total')]], 'bytes')}
+      {graph(label, [[1, t('agentTelemetry.used')], [2, t('agentTelemetry.total')]], 'bytes')}
     </div>
   );
   if (selection.startsWith('network:')) return (
