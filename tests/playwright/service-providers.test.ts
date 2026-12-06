@@ -368,10 +368,17 @@ test('a mobile maintainer can create, search, view and edit; a reader can only v
     await serverEdit.getByRole('tab', { name: 'Configuration' }).click();
     await expect(serverEdit.getByRole('spinbutton', { name: 'CPU cores' })).toHaveValue('4');
     await expect(serverEdit.getByRole('spinbutton', { name: 'Memory (GB)' })).toHaveValue('1.5');
+    await serverEdit.getByRole('tab', { name: 'Agent connection' }).click();
+    await serverEdit.getByRole('combobox', { name: 'Update inventory from Agent' }).click();
+    await mobile.getByRole('option', { name: 'Yes', exact: true }).click();
     await serverEdit.getByRole('tab', { name: 'General' }).click();
     await serverEdit.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(serverEdit).not.toBeVisible();
     await expect(renewal.getByText('18.5', { exact: true })).toBeVisible();
+    await serverDetail.getByRole('tab', { name: 'Agent connection' }).click();
+    const agent = serverDetail.getByRole('tabpanel', { name: 'Agent connection' });
+    await expect(agent.getByText('Update inventory from Agent')).toBeVisible();
+    await expect(agent.getByText('Yes', { exact: true })).toBeVisible();
 
     await mobile.goto(url('domains/new'));
     const domainForm = mobile.getByRole('dialog', { name: 'New domain' });

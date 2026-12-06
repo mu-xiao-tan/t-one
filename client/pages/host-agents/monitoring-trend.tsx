@@ -12,18 +12,20 @@ const strokes = [
 
 const plot = { width: 800, height: 120, pad: 4 };
 const dayMs = 86_400_000;
+const coreMetrics = ['cpu', 'memory'] as const;
 
-export function MonitoringTrend({ historical, days, windowEnd, metric, windows = false }: {
+export function MonitoringTrend({ historical, days, windowEnd, metric, windows = false, showSystemDisk = true }: {
   readonly historical: readonly MonitoringBucket[];
   readonly days: MonitoringDays;
   readonly windowEnd: number;
   readonly metric?: MonitoringMetric;
   readonly windows?: boolean;
+  readonly showSystemDisk?: boolean;
 }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
-  const keys = metric ? [metric] : monitoringMetricKeys;
+  const keys = metric ? [metric] : showSystemDisk ? monitoringMetricKeys : coreMetrics;
   const points = useMemo(() => historical.map((bucket) => ({ ...bucket, metrics: monitoringMetricKeys.map((key) => bucket[key]) })), [historical]);
   return <TelemetryLineChart points={points} days={days} windowEnd={windowEnd} maximum={100}
     series={keys.map((key) => ({ index: monitoringMetricKeys.indexOf(key), label: t(windows && key === 'cpu' ? 'agentTelemetry.windowsCpu' : monitoringMetrics[key]) }))}
@@ -78,7 +80,7 @@ export function TelemetryLineChart({ points, days, windowEnd, series: displayed,
   const sampleDate = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
   const axisDate = new Intl.DateTimeFormat(locale, days === 1
     ? { month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric' }
-    : { month: 'short', day: 'numeric' });
+    : days === 365 ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' });
 
   return (
     <figure className='flex min-w-0 flex-col gap-3 rounded-md border p-3'>

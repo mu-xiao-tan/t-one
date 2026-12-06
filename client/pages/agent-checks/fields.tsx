@@ -25,7 +25,7 @@ export function CheckFields({ draft, change, servers }: { readonly draft: CheckD
       </Field>
       <TargetFields draft={draft} change={change} />
       <div className='grid gap-3 sm:grid-cols-2'>
-        <TextField field='intervalSeconds' label={t('agentChecks.interval')} value={draft.interval} onChange={(interval) => change({ interval })} range={[30, 3600]} />
+        <TextField field='intervalSeconds' label={t('agentChecks.interval')} value={draft.interval} onChange={(interval) => change({ interval })} range={[draft.kind === 'process' ? 30 : 10, 3600]} />
         <TextField field='timeoutSeconds' label={t('agentChecks.timeout')} value={draft.timeout} onChange={(timeout) => change({ timeout })} range={[1, 10]} />
       </div>
       <Field orientation='horizontal'>
@@ -40,8 +40,8 @@ export function CheckFields({ draft, change, servers }: { readonly draft: CheckD
 function TargetFields({ draft, change }: { readonly draft: CheckDraft; readonly change: Change }) {
   const { t } = useTranslation();
   const id = useId();
-  if (draft.kind === 'process') return <TextField field='target.name' label={t('agentChecks.executable')} value={draft.name} maxLength={64}
-    hint={t('agentChecks.processHint')} onChange={(name) => change({ name })} />;
+  if (draft.kind === 'process') return <TextField field='target.name' label={t(draft.match ? 'agentChecks.commandName' : 'agentChecks.executable')}
+    value={draft.name} maxLength={64} hint={t(draft.match ? 'agentChecks.commandNameHint' : 'agentChecks.processHint')} onChange={(name) => change({ name })} />;
   return <>
     {draft.kind === 'http' ? <Field>
       <FieldLabel htmlFor={`${id}-scheme`}>{t('agentChecks.scheme')}</FieldLabel>

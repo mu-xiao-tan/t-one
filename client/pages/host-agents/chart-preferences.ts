@@ -1,11 +1,13 @@
 import { useUserPreference, useUserPreferenceStore } from '@nocobase/app-plugin-users/client/preferences';
 import { z } from 'zod';
+import { monitoringMetricKeys, monitoringRanges } from './monitoring-model.js';
+import { telemetryKeySchema } from './telemetry-sources.js';
 
 const preferenceKey = 'host-agents.charts';
-// 个人偏好单个值最多 4 KiB；24 条仅保存固定长度 ID、指标和时间范围。
+// The 4 KiB preference budget fits 24 charts with bounded source keys; do not persist display labels.
 export const chartLimit = 24;
 const chartSchema = z.object({
-  id: z.uuid(), serverId: z.uuid(), metric: z.enum(['cpu', 'memory', 'disk']), days: z.literal([1, 7, 30]),
+  id: z.uuid(), serverId: z.uuid(), metric: z.union([z.enum(monitoringMetricKeys), telemetryKeySchema]), days: z.literal(monitoringRanges),
 });
 export type AgentChart = z.infer<typeof chartSchema>;
 const noCharts: readonly AgentChart[] = [];

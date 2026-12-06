@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { isUniqueConstraintViolation, type DatabaseConnection, type DatabaseManager } from '@nocobase/db';
 import { createRepositoryLifecycleStore, lifecycleDescriptionView, LifecycleRuntime, type LifecycleActor } from '@nocobase/lifecycle';
 import { agentUpdateChannel } from '../../shared/host-agent-update.js';
+import { readAgentDefaults, saveAgentDefaults, type agentDefaultsInput } from './host-agent-defaults.js';
+import type { z } from 'zod';
 import { bindingCollection, bindingLifecycle, updateCollection, updateLifecycle } from './host-agent-lifecycles.js';
 import { applyAgentInventory } from './host-agent-inventory.js';
 import type { MonitoringBatch, MonitoringInput } from '../routes/host-agent-monitoring-schemas.js';
@@ -76,7 +78,9 @@ export default class HostAgents {
     const current = await targetFor(tx, serverId);
     if (current) return this.claim(tx, current);
     try {
-      return (await targets(tx).createOne({ values: { serverId, bindingId: null, updateId: null, revision: 0, intervalSeconds: null, mutationVersion: 0 } })).record;
+      const { heartbeatSeconds } = await readAgentDefaults(tx);
+      return (await targets(tx).createOne({ values: { serverId, bindingId: null, updateId: null,
+        revision: heartbeatSeconds === null ? 0 : 1, intervalSeconds: null, manualUpdate: null, mutationVersion: 0 } })).record;
     } catch (error) {
       if (isUniqueConstraintViolation(error)) throw stateConflict();
       throw error;
@@ -116,11 +120,24 @@ export default class HostAgents {
     return Object.fromEntries(serverIds.map((id) => [id, summarize(byId.get(id), now)]));
   }
 
+  async fleetCandidates(tx: DatabaseConnection, ids: readonly string[]) {
+    if (!ids.length) return [];
+    const rows = await tx.query.selectFrom(`${targetCollection} as target`)
+      .innerJoin(`${bindingCollection} as binding`, 'target.bindingId', 'binding.id')
+      .leftJoin(`${updateCollection} as plan`, 'target.updateId', 'plan.id')
+      .where('target.serverId', 'in', ids).where('binding.status', '=', 'active')
+      .select(['target.serverId', 'target.bindingId', 'target.manualUpdate', 'target.updateId', 'plan.waveId', 'binding.previewUpdates'])
+      .execute<{ serverId: string; bindingId: string; manualUpdate: boolean | null; updateId: string | null; waveId: string | null; previewUpdates: boolean }>();
+    return rows.map((row) => ({ serverId: row.serverId, bindingId: row.bindingId, previewUpdates: row.previewUpdates,
+      manualUpdate: row.manualUpdate ?? (row.updateId !== null && row.waveId === null) }));
+  }
+
   async state(serverId: string, tx = this.db.connection()) {
     const target = await targetFor(tx, serverId);
-    const [binding, update] = await Promise.all([
+    const [binding, update, defaults] = await Promise.all([
       target?.bindingId ? bindings(tx).findOne({ filter: { id: target.bindingId }, select: (select) => select.fields(...bindingDetailFields) }) : undefined,
       updateFor(tx, target?.updateId),
+      readAgentDefaults(tx),
     ]);
     const now = Date.now();
     const summary = summarize(binding, now);
@@ -138,7 +155,8 @@ export default class HostAgents {
         cpuPercent: binding.resourceCpuPercent, memoryPercent: binding.resourceMemoryPercent, rootDiskPercent: binding.resourceRootDiskPercent,
         reportedAt: binding.resourceReportedAt, stale: now >= Date.parse(binding.resourceExpiresAt),
       } : null,
-      config: { revision: target?.revision ?? 0, intervalSeconds: target?.intervalSeconds ?? null,
+      manualUpdate: target?.manualUpdate ?? Boolean(update && update.waveId === null),
+      config: { revision: target?.revision ?? 0, intervalSeconds: target?.intervalSeconds ?? null, defaultIntervalSeconds: defaults.heartbeatSeconds,
         appliedRevision: binding?.appliedRevision ?? null, effectiveIntervalSeconds: binding?.effectiveIntervalSeconds ?? null },
       update: update && status ? { id: update.id, waveId: update.waveId, version: update.version, status, enabled: update.enabled, updatedAt: update.statusChangedAt, message: null } : null,
     };
@@ -209,15 +227,32 @@ export default class HostAgents {
     await audit(tx, serverId, actor, 'config', 'configure', { revision, intervalSeconds });
   }
 
+  async configureDefaults(tx: DatabaseConnection, input: z.infer<typeof agentDefaultsInput>) {
+    const { previousHeartbeat, values } = await saveAgentDefaults(tx, input);
+    if (previousHeartbeat !== values.heartbeatSeconds) {
+      // 仅继承默认值的目标修订发生变化；使用目标版本互斥，防止与单机配置写入互相覆盖。
+      const rows = await tx.query.selectFrom(targetCollection).where('intervalSeconds', 'is', null)
+        .select(['serverId', 'revision', 'mutationVersion']).orderBy('serverId').execute<Pick<Target, 'serverId' | 'revision' | 'mutationVersion'>>();
+      for (const { serverId, revision, mutationVersion } of rows) {
+        if (revision >= maxConfigRevision) throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_CONFIG_LIMIT', 'No further revisions can be created.');
+        const result = await tx.query.updateTable(targetCollection).set({ revision: revision + 1, mutationVersion: mutationVersion + 1 })
+          .where('serverId', '=', serverId).where('mutationVersion', '=', mutationVersion).where('intervalSeconds', 'is', null).execute();
+        if (result.updatedCount !== 1) throw stateConflict();
+      }
+    }
+    return values;
+  }
+
   private async pause(tx: DatabaseConnection, update: Update, actor: LifecycleActor, waveId = update.waveId) {
     if (update.status === 'waiting') await this.runtime.fire(updateLifecycle.name, update.id, 'pause', { actor, transaction: tx });
     await updates(tx).updateOne({ filter: { id: update.id }, values: { enabled: false } });
     await audit(tx, update.serverId, actor, 'update', 'pause', { recordId: update.id, waveId, from: update.status, to: update.status === 'waiting' ? 'paused' : update.status, version: update.version });
   }
 
-  async assign(tx: DatabaseConnection, serverId: string, actor: LifecycleActor, version: string | null, waveId: string | null = null) {
+  async assign(tx: DatabaseConnection, serverId: string, actor: LifecycleActor, version: string | null, waveId: string | null = null, expectedBinding?: string) {
     const target = await this.managementTarget(tx, serverId);
     const current = await updateFor(tx, target.updateId);
+    if (expectedBinding && (target.bindingId !== expectedBinding || (target.manualUpdate ?? Boolean(current && current.waveId === null)))) throw stateConflict();
     if (version === null) {
       if (current?.enabled) await this.pause(tx, current, actor, waveId ?? current.waveId);
       return;
@@ -229,6 +264,9 @@ export default class HostAgents {
         ? agentError('FAILED_PRECONDITION', 'HOST_AGENT_STABLE_UPDATES_REQUIRED', 'Stable updates require a standard host Agent.')
         : agentError('FAILED_PRECONDITION', 'HOST_AGENT_PREVIEW_UPDATES_REQUIRED', 'Prerelease updates require a test host Agent that advertised preview updates.');
     }
+    if (waveId === null && target.manualUpdate !== true) {
+      await targets(tx).updateOne({ filter: { serverId }, values: { manualUpdate: true } });
+    }
     if (current?.enabled && current.bindingId === binding.id && current.version === version) return;
     if (current?.enabled) await this.pause(tx, current, actor, waveId ?? current.waveId);
     const id = randomUUID();
@@ -237,10 +275,19 @@ export default class HostAgents {
     await audit(tx, serverId, actor, 'update', 'assign', { recordId: id, waveId, to: 'waiting', version });
   }
 
-  async assignWave(tx: DatabaseConnection, serverIds: string[], actor: LifecycleActor, version: string | null) {
+  async followFleet(tx: DatabaseConnection, serverId: string, actor: LifecycleActor) {
+    const target = await this.managementTarget(tx, serverId);
+    const current = await updateFor(tx, target.updateId);
+    if (!(target.manualUpdate ?? Boolean(current && current.waveId === null))) return;
+    if (current?.enabled) await this.pause(tx, current, actor);
+    await targets(tx).updateOne({ filter: { serverId }, values: { manualUpdate: false } });
+    await audit(tx, serverId, actor, 'update', 'follow');
+  }
+
+  async assignWave(tx: DatabaseConnection, serverIds: string[], actor: LifecycleActor, version: string | null, members?: ReadonlyMap<string, string>) {
     const waveId = randomUUID();
     await tx.repository('infraHostAgentWaves').createOne({ values: { id: waveId, serverIds, version, actorId: actor.id, createdAt: new Date().toISOString() } });
-    for (const id of serverIds) await this.assign(tx, id, actor, version, waveId);
+    for (const id of serverIds) await this.assign(tx, id, actor, version, waveId, members?.get(id));
     return { waveId, serverIds };
   }
 
@@ -262,8 +309,9 @@ export default class HostAgents {
     const lastSeen = new Date(receivedAt).toISOString();
     return this.db.transaction(async (tx) => {
       const { binding, target, credentialDigest } = await this.authenticate(tx, credential);
+      const configuredInterval = target.intervalSeconds ?? (await readAgentDefaults(tx)).heartbeatSeconds;
       if (heartbeat.appliedRevision > target.revision || (heartbeat.appliedRevision === target.revision &&
-        target.intervalSeconds !== null && heartbeat.intervalSeconds !== target.intervalSeconds)) {
+        configuredInterval !== null && heartbeat.intervalSeconds !== configuredInterval)) {
         throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_INVALID_ACK', 'The reported configuration revision or interval is not valid for this device.');
       }
       const { version, os, arch, build, appliedRevision, intervalSeconds, resourceSnapshot, inventoryProfile } = heartbeat;
@@ -299,12 +347,13 @@ export default class HostAgents {
         previousLastSeen: binding.lastSeen, previousIntervalSeconds: binding.effectiveIntervalSeconds,
       });
       return {
-        revision: target.revision, intervalSeconds: target.intervalSeconds,
+        revision: target.revision, intervalSeconds: configuredInterval,
         update: previewUpdates === acceptedPreviewUpdates ? await this.offer(tx, target, binding.id, previewUpdates) : null,
         acceptsResourceSnapshot: true,
         acceptsInventoryProfile: true,
         acceptsPreviewUpdates: true,
-        monitoring: await monitoringPolicyFor(tx, target.serverId),
+        acceptsMonitoringSeconds: true as const,
+        monitoring: await monitoringPolicyFor(tx, target.serverId, heartbeat.monitoringSeconds === true, binding.id),
       };
     });
   }
@@ -327,14 +376,16 @@ export default class HostAgents {
     });
   }
 
-  async configureMonitoring(tx: DatabaseConnection, serverId: string, input: MonitoringInput) {
+  async configureMonitoring(tx: DatabaseConnection, serverId: string, input: Omit<MonitoringInput, 'processNames' | 'probeUrls'> &
+    Partial<Pick<MonitoringInput, 'processNames' | 'probeUrls'>>) {
     const target = await targetFor(tx, serverId);
     const binding = await bindingFor(tx, target?.bindingId);
     if (!target || binding?.status !== 'active' || !binding.os) {
       throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_MONITORING_UNAVAILABLE', 'Monitoring requires an active host Agent with a received heartbeat.');
     }
     await this.claim(tx, target);
-    return setMonitoringPolicy(tx, serverId, input);
+    const { processNames, probeUrls } = await monitoringPolicyFor(tx, serverId);
+    return setMonitoringPolicy(tx, serverId, { ...input, processNames: input.processNames ?? processNames, probeUrls: input.probeUrls ?? probeUrls });
   }
 
   async result(credential: string, report: ResultReport) {

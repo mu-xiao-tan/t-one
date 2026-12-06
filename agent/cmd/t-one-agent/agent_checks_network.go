@@ -114,6 +114,9 @@ func (network probeNetwork) runCheck(ctx context.Context, target client.CheckTar
 	if err != nil {
 		return "blocked", 0
 	}
+	if target.LegacyAuthority != "" {
+		request.Host = target.LegacyAuthority
+	}
 	// 直接 RoundTrip，不使用代理、认证、重定向或响应正文。
 	response, err := transport.RoundTrip(request)
 	if err != nil {

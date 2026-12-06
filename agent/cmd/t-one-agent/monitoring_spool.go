@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,8 @@ const (
 	monitoringStaging          = "staging.json"
 	monitoringTelemetryStaging = "staging-v1.json"
 	monitoringTelemetryMarker  = "recording-v1"
+	monitoringSecondsStaging   = "staging-v2.json"
+	monitoringSecondsSuffix    = ".v2.json"
 )
 
 type monitoringSpool struct {
@@ -118,6 +122,7 @@ func (s *monitoringSpool) wasRecordingTelemetry() bool {
 }
 
 func readMonitoringSamples(filename string) ([]client.MonitoringSample, error) {
+	seconds := strings.HasSuffix(filename, monitoringSecondsSuffix) || strings.HasSuffix(filename, monitoringSecondsStaging)
 	file, err := openMonitoringSamples(filename)
 	if err != nil {
 		return nil, err
@@ -137,7 +142,16 @@ func readMonitoringSamples(filename string) ([]client.MonitoringSample, error) {
 		return nil, fs.ErrInvalid
 	}
 	for i, sample := range samples {
-		if sample.At <= 0 || sample.At%monitoringMinute.Milliseconds() != 0 || i > 0 && sample.At <= samples[i-1].At {
+		span := monitoringMinute.Milliseconds()
+		if seconds {
+			if !client.ValidMonitoringInterval(sample.SpanSeconds) {
+				return nil, fs.ErrInvalid
+			}
+			span = int64(sample.SpanSeconds) * 1000
+		} else if sample.SpanSeconds != 0 || sample.ProcessCount != nil || sample.ProcessResources != nil {
+			return nil, fs.ErrInvalid
+		}
+		if sample.At <= 0 || sample.At%span != 0 || i > 0 && sample.At <= samples[i-1].At {
 			return nil, fs.ErrInvalid
 		}
 		for _, value := range [...]*float64{sample.CPUPercent, sample.MemoryPercent, sample.RootDiskPercent} {
@@ -151,7 +165,9 @@ func readMonitoringSamples(filename string) ([]client.MonitoringSample, error) {
 
 func (s *monitoringSpool) append(sample client.MonitoringSample) error {
 	staging := monitoringStaging
-	if sample.Telemetry != nil {
+	if sample.SpanSeconds != 0 {
+		staging = monitoringSecondsStaging
+	} else if sample.Telemetry != nil {
 		staging = monitoringTelemetryStaging
 	}
 	samples, err := readMonitoringSamples(s.path(staging))
@@ -175,6 +191,8 @@ func (s *monitoringSpool) seal(staging string, samples []client.MonitoringSample
 	batch.name = fmt.Sprintf("%019d-%s.json", batch.at, batch.id)
 	if staging == monitoringTelemetryStaging {
 		batch.name = strings.TrimSuffix(batch.name, ".json") + ".v1.json"
+	} else if staging == monitoringSecondsStaging {
+		batch.name = strings.TrimSuffix(batch.name, ".json") + monitoringSecondsSuffix
 	}
 	err := replaceMonitoringFile(s.path(staging), s.path(batch.name))
 	return batch, err
@@ -184,6 +202,8 @@ func parseMonitoringBatch(name string) (monitoringBatch, bool) {
 	suffix := ".json"
 	if strings.HasSuffix(name, ".v1.json") {
 		suffix = ".v1.json"
+	} else if strings.HasSuffix(name, monitoringSecondsSuffix) {
+		suffix = monitoringSecondsSuffix
 	}
 	if len(name) != 19+1+36+len(suffix) || name[19] != '-' || !strings.HasSuffix(name, suffix) {
 		return monitoringBatch{}, false
@@ -256,7 +276,7 @@ func (f monitoringFiles) pruneEntries(entries []os.DirEntry, cutoff int64) ([]mo
 			if err := remove(name); err != nil {
 				return nil, err
 			}
-		case name == monitoringStaging || name == monitoringTelemetryStaging:
+		case name == monitoringStaging || name == monitoringTelemetryStaging || name == monitoringSecondsStaging:
 			samples, err := readMonitoringSamples(f.path(name))
 			if err != nil {
 				return nil, err
@@ -301,13 +321,23 @@ func (f monitoringFiles) pruneEntries(entries []os.DirEntry, cutoff int64) ([]mo
 }
 
 func (s *monitoringSpool) pending(now time.Time) ([]monitoringBatch, error) {
+	return s.pendingForPolicy(now, true)
+}
+
+func (s *monitoringSpool) pendingForPolicy(now time.Time, seconds bool) ([]monitoringBatch, error) {
 	batches, err := s.monitoringFiles.prune(now.Add(-monitoringRetention).UnixMilli())
+	if !seconds {
+		batches = slices.DeleteFunc(batches, func(batch monitoringBatch) bool { return strings.HasSuffix(batch.name, monitoringSecondsSuffix) })
+	}
 	if err != nil || len(batches) > 0 {
 		return batches, err
 	}
 	// Sealed records always precede staging. No UUID is exposed until the JSON is immutable.
 	var staged []monitoringBatch
-	for _, staging := range [...]string{monitoringStaging, monitoringTelemetryStaging} {
+	for _, staging := range [...]string{monitoringStaging, monitoringTelemetryStaging, monitoringSecondsStaging} {
+		if !seconds && staging == monitoringSecondsStaging {
+			continue
+		}
 		samples, err := readMonitoringSamples(s.path(staging))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -321,9 +351,7 @@ func (s *monitoringSpool) pending(now time.Time) ([]monitoringBatch, error) {
 		}
 		staged = append(staged, batch)
 	}
-	if len(staged) == 2 && staged[0].at > staged[1].at {
-		staged[0], staged[1] = staged[1], staged[0]
-	}
+	slices.SortFunc(staged, func(a, b monitoringBatch) int { return cmp.Compare(a.at, b.at) })
 	return staged, nil
 }
 
@@ -333,7 +361,11 @@ func (s *monitoringSpool) send(batch monitoringBatch, send func(client.Monitorin
 	if err != nil {
 		return err
 	}
-	if err := send(client.MonitoringReport{ID: batch.id, Samples: samples}); err != nil {
+	report := client.MonitoringReport{ID: batch.id, Samples: samples}
+	if strings.HasSuffix(batch.name, monitoringSecondsSuffix) {
+		report.Format = client.MonitoringSecondsFormat
+	}
+	if err := send(report); err != nil {
 		return err
 	}
 	return deleteMonitoringFile(s.dir, path)

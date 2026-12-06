@@ -5,6 +5,7 @@ import { Link, Outlet } from 'react-router';
 import { Loading } from '#components/loading';
 import { PageContainer } from '#components/page-container';
 import { PageHeader } from '#components/page-header';
+import { RecordLink } from '#components/record-link';
 import { RowActions } from '#components/row-actions';
 import { Alert, AlertDescription } from '#components/ui/alert';
 import { Button } from '#components/ui/button';
@@ -15,6 +16,8 @@ import { chartLimit, useAgentCharts, type AgentChart } from './chart-preferences
 import { monitoringMetrics, useMonitoring } from './monitoring-model.js';
 import { MonitoringTrend } from './monitoring-trend.js';
 import { useBoundServers, type BoundServer } from './bound-servers.js';
+import { TelemetryTrend } from './telemetry-history.js';
+import { isTelemetryKey, monitoringRangeLabel, telemetrySourceLabel, telemetrySources } from './telemetry-sources.js';
 
 export default function AgentOverviewPage() {
   const { t } = useTranslation();
@@ -54,7 +57,7 @@ export default function AgentOverviewPage() {
               : atLimit ? <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.chartLimit', { count: chartLimit })}</p>
                 : !preferences.charts.length ? <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.noCharts')}</p> : null}
             <div className='grid min-w-0 gap-4 xl:grid-cols-2'>
-              {preferences.charts.map((chart) => <ChartCard key={chart.id} chart={chart} server={chartServers?.find(({ id }) => id === chart.serverId)}
+              {preferences.charts.map((chart) => <ChartCard key={`${chart.id}:${chart.serverId}:${chart.metric}:${chart.days}`} chart={chart} server={chartServers?.find(({ id }) => id === chart.serverId)}
                 canEdit={Boolean(chartServers?.length)} busy={write === 'busy'} remove={() => void remove(chart.id)} />)}
             </div>
           </>
@@ -72,29 +75,35 @@ function ChartCard({ chart, server, canEdit, busy, remove }: {
   readonly remove: () => void;
 }) {
   const { t } = useTranslation();
-  const metric = t(monitoringMetrics[chart.metric]);
-  const title = server ? t('hostAgents.workspace.chartTitle', { server: server.name || server.id, metric }) : metric;
+  const telemetry = isTelemetryKey(chart.metric) ? chart.metric : undefined;
+  const read = useMonitoring(chart.serverId, chart.days, telemetry, Boolean(server));
+  const windows = server?.os === 'windows';
+  const history = read.data?.telemetryHistory;
+  const metric = isTelemetryKey(chart.metric) ? undefined : chart.metric;
+  const source = telemetry ? (telemetrySources(history?.choices ?? [], read.data?.live?.telemetry, windows)
+    .find(({ key }) => key === telemetry) ?? { key: telemetry }) : undefined;
+  const label = source ? telemetrySourceLabel(t, source) : t(windows && metric === 'cpu' ? 'agentTelemetry.windowsCpu' : monitoringMetrics[metric ?? 'cpu']);
+  const title = server ? t('hostAgents.workspace.chartTitle', { server: server.name || server.id, metric: label }) : label;
   return (
     <Card className='min-w-0'>
       <CardHeader>
         <CardTitle className='min-w-0 wrap-anywhere'>{title}</CardTitle>
-        <CardDescription>{t('hostAgents.monitoring.days', { count: chart.days })}</CardDescription>
+        <CardDescription>{monitoringRangeLabel(t, chart.days)}</CardDescription>
         <CardAction><RowActions label={t('hostAgents.workspace.chartActions', { chart: title })} actions={[
           canEdit && { key: 'edit', label: t('hostAgents.workspace.editChart'), disabled: busy, render: <Link to={`/agents/charts/${chart.id}/edit`} /> },
           { key: 'remove', label: t('hostAgents.workspace.removeChart'), disabled: busy, onClick: remove },
         ]} /></CardAction>
       </CardHeader>
       <CardContent>
-        {server ? <ChartData key={`${server.id}:${chart.metric}:${chart.days}`} chart={chart} />
-          : <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.chartUnavailable')}</p>}
+        {!server ? <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.chartUnavailable')}</p>
+          : read.error || !read.data ? <ReadFeedback error={read.error} retry={read.reload} identity={read.path} /> : (
+            <div className='space-y-3'>
+              {source ? <TelemetryTrend source={source} points={history?.points} days={chart.days} windowEnd={read.data.windowEnd} />
+                : <MonitoringTrend historical={read.data.historical} days={chart.days} windowEnd={read.data.windowEnd} metric={metric} windows={windows} />}
+              <RecordLink className='text-sm' to={`/agents/monitoring?${new URLSearchParams({ server: server.id })}`}>{t('agentTelemetry.openServer')}</RecordLink>
+            </div>
+          )}
       </CardContent>
     </Card>
-  );
-}
-
-function ChartData({ chart }: { readonly chart: AgentChart }) {
-  const read = useMonitoring(chart.serverId, chart.days);
-  return read.error || !read.data ? <ReadFeedback error={read.error} retry={read.reload} identity={read.path} /> : (
-    <MonitoringTrend historical={read.data.historical} days={chart.days} windowEnd={read.data.windowEnd} metric={chart.metric} />
   );
 }

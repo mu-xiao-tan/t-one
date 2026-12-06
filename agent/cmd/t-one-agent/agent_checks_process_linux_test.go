@@ -27,6 +27,16 @@ func TestAgentCheckLinuxReadsExecutableBasenameAndMarksHiddenProcIncomplete(t *t
 		}
 	}
 	mount("hidepid=0")
+	stat := "51 (custom-comm) S 0 0 0 0 0 0 0 0 0 0 2 0 0 0 0 0 1 0 7 0 3 0\n"
+	if err := os.WriteFile(filepath.Join(root, "51", "stat"), []byte(stat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if found, complete := linuxProcessPresence(context.Background(), root, "custom-comm", true); !found || !complete {
+		t.Fatalf("未保留旧监测的 comm 匹配：found=%t complete=%t", found, complete)
+	}
+	if found, complete := linuxExecutablePresence(context.Background(), root, "custom-comm"); found || !complete {
+		t.Fatalf("可执行文件检查不应匹配 comm：found=%t complete=%t", found, complete)
+	}
 	if found, complete := linuxExecutablePresence(context.Background(), root, "worker-service"); !found || !complete {
 		t.Fatalf("真实 basename 未识别：found=%t complete=%t", found, complete)
 	}

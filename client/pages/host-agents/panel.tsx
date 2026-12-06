@@ -6,6 +6,7 @@ import { Link } from 'react-router';
 import { Loading } from '#components/loading';
 import { StatusBadge } from '#components/status-badge';
 import { Button } from '#components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '#components/ui/tabs';
 import { useListData } from '#hooks/use-list-data';
 import { ReadFeedback } from '../inventory/feedback.js';
 import { AgentBinding } from './binding.js';
@@ -16,14 +17,13 @@ import { AgentMonitoringPolicy } from './monitoring-policy.js';
 import { hostAgentPath, hostAgentResourceId, hostAgentSettingsPath, runningBinding, useAgentRefresh, type AgentConfiguration, type HostAgent, type WithData } from './model.js';
 import { AgentStamp, AgentStateBadge, AgentUpdateBadge } from './status.js';
 
-type Workspace = 'health' | 'monitoring' | 'operations';
-type DrawerSection = 'connection' | 'monitoring';
+type Workspace = 'monitoring' | 'operations';
 
 export function AgentPanel({ serverId, management = false, workspace, section, active = true }: {
   readonly serverId: string;
   readonly management?: boolean;
   readonly workspace?: Workspace;
-  readonly section?: DrawerSection;
+  readonly section?: 'connection';
   readonly active?: boolean;
 }) {
   const identity = useAuthorizationRevision();
@@ -34,12 +34,12 @@ function AgentPanelContent({ serverId, management, workspace, section, active: v
   readonly serverId: string;
   readonly management: boolean;
   readonly workspace?: Workspace;
-  readonly section?: DrawerSection;
+  readonly section?: 'connection';
   readonly active: boolean;
 }) {
   const { t } = useTranslation();
   const headingId = useId();
-  const settings = useCan({ resource: { type: 'settings', id: hostAgentResourceId }, action: 'read' }, { enabled: visible && !management && section !== 'monitoring' && (!workspace || workspace === 'operations') });
+  const settings = useCan({ resource: { type: 'settings', id: hostAgentResourceId }, action: 'read' }, { enabled: visible && !management && workspace !== 'monitoring' });
   const path = hostAgentPath(serverId);
   const read = useListData<WithData<HostAgent>>(path, { active: visible, scopes: [path] });
   const accessDenied = read.error instanceof ApiClientError && [401, 403, 404].includes(read.error.status);
@@ -48,9 +48,9 @@ function AgentPanelContent({ serverId, management, workspace, section, active: v
   const monitoring = agent?.monitoringSupported && runningBinding(agent);
   const active = agent && runningBinding(agent);
   const detail = !management && !workspace;
-  const showConnection = detail && section !== 'monitoring';
-  const showMonitoring = detail && section !== 'connection';
-  const showHeading = agent && !workspace && section !== 'monitoring';
+  const showConnection = detail;
+  const showMonitoring = workspace === 'monitoring' || (detail && section !== 'connection');
+  const showHeading = agent && !workspace;
   const canManage = agent && settings.can && (agent.capabilities.configure || agent.capabilities.update || agent.capabilities.history);
   if (workspace && !read.error && agent && !active) return <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.noBound')}</p>;
   return (
@@ -58,30 +58,37 @@ function AgentPanelContent({ serverId, management, workspace, section, active: v
       {showHeading ? <h3 id={headingId} className='text-base font-medium'>{t('hostAgents.title')}</h3> : null}
       {read.error ? <ReadFeedback identity={path} error={read.error} retry={read.reload} /> : visible && !agent ? <Loading className='min-h-16' identity={path} /> : null}
       {agent ? <div className='space-y-4' inert={Boolean(read.error)}>
-        {workspace !== 'monitoring' && section !== 'monitoring' ? <AgentSnapshot agent={agent} /> : null}
+        {!management && (workspace !== 'monitoring' || !monitoring) ? <AgentSnapshot agent={agent} /> : null}
         {showConnection && agent.capabilities.bind ? <AgentBinding agent={agent} /> : null}
         {(showConnection || workspace === 'operations') && canManage ? (
           <Button type='button' nativeButton={false} variant='outline' render={<Link to={`${hostAgentSettingsPath}?${new URLSearchParams({ server: serverId })}`} />}>
             {t('hostAgents.openSettings')}
           </Button>
         ) : null}
-        {active && (showMonitoring || workspace === 'health' || workspace === 'monitoring') ? (
+        {active && showMonitoring ? (
           monitoring ? (
-            <AgentMonitoring serverId={serverId} connection={agent.state} view={workspace === 'monitoring' ? 'history' : workspace === 'health' ? 'latest' : 'all'}
+            <AgentMonitoring serverId={serverId} connection={agent.state}
               heartbeatSnapshot={agent.resourceSnapshot ? <ResourceSnapshot snapshot={agent.resourceSnapshot} /> : null} />
-          ) : detail && agent.os === 'linux' ? <ResourceSnapshot snapshot={agent.resourceSnapshot} />
+          ) : agent.os === 'linux' ? <ResourceSnapshot snapshot={agent.resourceSnapshot} />
             : workspace ? <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.noMonitoring')}</p> : null
-        ) : null}
-        {section === 'monitoring' && (!active || (!monitoring && agent.os !== 'linux')) ? (
-          <p className='text-sm text-muted-foreground'>{t(active ? 'inventory.servers.monitoringUnsupported' : 'inventory.servers.monitoringUnbound')}</p>
         ) : null}
         {workspace === 'operations' && !canManage && !agent.capabilities.history && !settings.isPending ? (
           <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.noOperations')}</p>
         ) : null}
-        {management && runningBinding(agent) && agent.capabilities.configure ? <ConfigurationForm agent={agent} /> : null}
-        {management && runningBinding(agent) && agent.capabilities.update ? <UpdateForm agent={agent} /> : null}
-        {management && monitoring && agent.capabilities.configure ? <AgentMonitoringPolicy serverId={serverId} connection={agent.state} /> : null}
-        {(management || workspace === 'operations') && agent.capabilities.history ? <AgentHistoryList path={`${path}/history`} scope={`${path}/history`} /> : null}
+        {management ? <Tabs defaultValue='settings'>
+          <TabsList className='h-auto max-w-full flex-wrap justify-start'>
+            <TabsTrigger value='settings'>{t('hostAgents.management.settings')}</TabsTrigger>
+            {agent.capabilities.history ? <TabsTrigger value='history'>{t('hostAgents.management.history')}</TabsTrigger> : null}
+          </TabsList>
+          <TabsContent value='settings' keepMounted className='space-y-4'>
+            <AgentSnapshot agent={agent} />
+            {active && agent.capabilities.configure ? <ConfigurationForm agent={agent} /> : null}
+            {active && agent.capabilities.update ? <UpdateForm agent={agent} /> : null}
+            {monitoring && agent.capabilities.configure ? <AgentMonitoringPolicy serverId={serverId} connection={agent.state} /> : null}
+          </TabsContent>
+          {agent.capabilities.history ? <TabsContent value='history'><AgentHistoryList path={`${path}/history`} scope={`${path}/history`} /></TabsContent> : null}
+        </Tabs> : null}
+        {workspace === 'operations' && agent.capabilities.history ? <AgentHistoryList path={`${path}/history`} scope={`${path}/history`} /> : null}
       </div> : null}
     </section>
   );
@@ -151,10 +158,13 @@ function ResourceSnapshot({ snapshot }: { readonly snapshot: HostAgent['resource
 
 function ConfigurationSnapshot({ config }: { readonly config: AgentConfiguration }) {
   const { t } = useTranslation();
-  const { intervalSeconds, revision, appliedRevision, effectiveIntervalSeconds } = config;
+  const { intervalSeconds, defaultIntervalSeconds, revision, appliedRevision, effectiveIntervalSeconds } = config;
+  const expected = intervalSeconds ?? defaultIntervalSeconds;
+  const source = intervalSeconds !== null ? 'server' : defaultIntervalSeconds != null ? 'global' : 'local';
   return (
     <dl className='grid gap-3 text-sm sm:grid-cols-2'>
-      <AgentDatum label={t('hostAgents.config.override')}>{intervalSeconds === null ? t('hostAgents.config.local') : t('hostAgents.config.seconds', { count: intervalSeconds })}</AgentDatum>
+      <AgentDatum label={t('hostAgents.config.source')}>{t(`hostAgents.config.${source}`)}</AgentDatum>
+      {expected != null ? <AgentDatum label={t('hostAgents.config.override')}>{t('hostAgents.config.seconds', { count: expected })}</AgentDatum> : null}
       <AgentDatum label={t('hostAgents.config.effective')}>{effectiveIntervalSeconds === null ? t('inventory.emptyValue') : t('hostAgents.config.seconds', { count: effectiveIntervalSeconds })}</AgentDatum>
       <AgentDatum label={t('hostAgents.config.revision')}>{revision}</AgentDatum>
       <AgentDatum label={t('hostAgents.config.appliedRevision')}>{appliedRevision ?? t('inventory.emptyValue')}</AgentDatum>

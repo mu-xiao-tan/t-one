@@ -4,16 +4,19 @@ import { StatusBadge } from '#components/status-badge';
 import type { AgentConnection } from './model.js';
 import { monitoringMetrics, type MonitoringLive, type MonitoringPolicy, type MonitoringProbe, type MonitoringProcess } from './monitoring-model.js';
 import { AgentStamp } from './status.js';
-import { LatestHostTelemetry } from './telemetry-live.js';
+import { useTelemetryFormat } from './telemetry-format.js';
 
-export function MonitoringLatest({ live, policy, connection, refreshFailed, windows = false }: {
+export function MonitoringLatest({ live, policy, connection, windowEnd, refreshFailed, windows, showSystemDisk }: {
   readonly live: MonitoringLive | null;
   readonly policy: MonitoringPolicy;
   readonly connection: AgentConnection;
+  readonly windowEnd: number;
   readonly refreshFailed: boolean;
-  readonly windows?: boolean;
+  readonly windows: boolean;
+  readonly showSystemDisk: boolean;
 }) {
   const { t } = useTranslation();
+  const { locale } = useLocale();
   const headingId = useId();
   const offline = connection === 'offline';
   const pending = connection === 'pending';
@@ -37,12 +40,33 @@ export function MonitoringLatest({ live, policy, connection, refreshFailed, wind
               <dt className='text-muted-foreground'>{t('hostAgents.monitoring.receivedAt')}</dt>
               <dd><AgentStamp value={new Date(live.receivedAt).toISOString()} /></dd>
             </div>
+            <div>
+              <dt className='text-muted-foreground'>{t('agentTelemetry.dataAge')}</dt>
+              <dd>{relativeAge(locale, windowEnd - live.at)}</dd>
+            </div>
           </dl>
           {live.revision !== policy.revision ? <p className='text-sm text-muted-foreground'>{t('hostAgents.monitoring.previousPolicy')}</p> : null}
-          <LiveResources resources={live.resources} windows={windows} />
-          <LatestHostTelemetry telemetry={live.telemetry} windows={windows} stale={stale} />
+          <LiveResources resources={live.resources} windows={windows} showSystemDisk={showSystemDisk} />
         </>
       ) : !pending ? <p className='text-sm text-muted-foreground'>{t('hostAgents.monitoring.noReport')}</p> : null}
+    </section>
+  );
+}
+
+function relativeAge(locale: string, ageMs: number) {
+  const seconds = Math.floor(Math.max(ageMs, 0) / 1_000);
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  if (seconds < 60) return format.format(-seconds, 'second');
+  if (seconds < 3_600) return format.format(-Math.floor(seconds / 60), 'minute');
+  if (seconds < 86_400) return format.format(-Math.floor(seconds / 3_600), 'hour');
+  return format.format(-Math.floor(seconds / 86_400), 'day');
+}
+
+export function MonitoringHealth({ live, policy }: { readonly live: MonitoringLive | null; readonly policy: MonitoringPolicy }) {
+  const { t } = useTranslation();
+  return (
+    <details className='min-w-0 space-y-3 rounded-md border p-3'>
+      <summary className='cursor-pointer text-sm font-medium'>{t('agentTelemetry.resourcesAndHealth')}</summary>
       <div className='grid min-w-0 gap-3 md:grid-cols-2'>
         <TrackedProcesses policy={policy} live={live} />
         <ProbeResults policy={policy} live={live} />
@@ -56,22 +80,24 @@ export function MonitoringLatest({ live, policy, connection, refreshFailed, wind
           </div>
         </div>
       ) : null}
-    </section>
+    </details>
   );
 }
 
-function LiveResources({ resources, windows }: { readonly resources: MonitoringLive['resources']; readonly windows: boolean }) {
+function LiveResources({ resources, windows, showSystemDisk }: {
+  readonly resources: MonitoringLive['resources'];
+  readonly windows: boolean;
+  readonly showSystemDisk: boolean;
+}) {
   const { t } = useTranslation();
-  const { locale } = useLocale();
-  const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 2 });
+  const format = useTelemetryFormat();
+  const metrics = [['cpu', resources?.cpuPercent], ['memory', resources?.memoryPercent], ['disk', resources?.rootDiskPercent]] as const;
   return (
-    <dl className='grid gap-2 text-sm md:grid-cols-3'>
-      {([
-        ['cpu', resources?.cpuPercent], ['memory', resources?.memoryPercent], ['disk', resources?.rootDiskPercent],
-      ] as const).map(([metric, value]) => (
+    <dl className='grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-3'>
+      {metrics.filter(([key]) => key !== 'disk' || showSystemDisk).map(([metric, value]) => (
         <div key={metric} className='min-w-0 rounded-md border p-3'>
           <dt className='text-muted-foreground'>{t(windows && metric === 'cpu' ? 'agentTelemetry.windowsCpu' : monitoringMetrics[metric])}</dt>
-          <dd className='font-medium tabular-nums'>{value == null ? t('hostAgents.monitoring.unknown') : percent.format(value / 100)}</dd>
+          <dd className='font-medium tabular-nums'>{format.percent(value)}</dd>
         </div>
       ))}
     </dl>

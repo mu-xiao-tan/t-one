@@ -13,7 +13,7 @@ const serverCollection = inventory.servers.collection;
 const sendPageSize = 100;
 const sourceType = 'infraBook.hostMonitoring';
 const kindIds = { fault: `${sourceType}Fault`, recovered: `${sourceType}Recovered` } as const;
-type PendingEvent = { id: string; serverId: string; bindingId: string; state: keyof typeof kindIds };
+type PendingEvent = { id: string; serverId: string; bindingId: string; key: string; state: keyof typeof kindIds };
 
 const message = {
   'en-US': {
@@ -42,11 +42,17 @@ export const monitoringAlertKinds: readonly NotificationTemplateDefinition[] = (
 async function eligibleOwner(db: DatabaseManager, authz: AppAuthorization, users: UserAdministrationService,
   inventoryService: InventoryService, event: PendingEvent) {
   const { bindingId, serverId } = event;
-  const owner = await db.query().selectFrom(`${serverCollection} as server`)
+  const assignmentId = event.key.startsWith('check:') ? event.key.slice('check:'.length) : undefined;
+  if (assignmentId && !(await db.query().selectFrom('infraAgentCheckAssignments as assignment')
+    .innerJoin('infraAgentChecks as check', 'assignment.checkId', 'check.id')
+    .where('assignment.id', '=', assignmentId).where('assignment.serverId', '=', serverId)
+    .where('assignment.notify', '=', true).where('check.enabled', '=', true).exists())) return;
+  const owners = db.query().selectFrom(`${serverCollection} as server`)
     .innerJoin(`${bindingCollection} as binding`, 'binding.activeServerId', 'server.id')
     .innerJoin(`${policies} as policy`, 'policy.serverId', 'server.id')
     .where('server.id', '=', serverId).where('binding.id', '=', bindingId).where('binding.status', '=', 'active')
-    .where('binding.os', '=', 'linux').where('policy.notify', '=', true).value<string | null>('server.assigneeId');
+    .where('policy.notify', '=', true);
+  const owner = await (assignmentId ? owners : owners.where('binding.os', '=', 'linux')).value<string | null>('server.assigneeId');
   const user = owner ? await users.get(owner) : undefined;
   if (!user || user.kind !== 'person' || user.disabledAt !== null) return;
   const principal = { type: 'user', id: user.id };
@@ -80,7 +86,7 @@ export async function submitMonitoringAlerts(db: DatabaseManager, authz: AppAuth
   for (;;) {
     const rows = await db.query().selectFrom(events)
       .where('notify', '=', true).where('delivered', '=', false).where('id', '>', cursor)
-      .orderBy('id').limit(sendPageSize).select(['id', 'serverId', 'bindingId', 'state']).execute<PendingEvent>();
+      .orderBy('id').limit(sendPageSize).select(['id', 'serverId', 'bindingId', 'key', 'state']).execute<PendingEvent>();
     for (const event of rows) {
       try {
         const idempotencyKey = `${sourceType}:${event.id}`;

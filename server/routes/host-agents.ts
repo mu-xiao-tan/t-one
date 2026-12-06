@@ -11,6 +11,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
+import { agentDefaultsInput, agentDefaultsResponse, readAgentDefaults } from '../providers/host-agent-defaults.js';
 import { agentDockerToken } from '../providers/agent-docker.js';
 import { HostAgentAccess, hostAgentsToken, type HostAgentAction } from '../providers/host-agent-permissions.js';
 import { agentError, credentialPattern, invalidCredential } from '../providers/host-agent-state.js';
@@ -19,9 +20,12 @@ import { denied, missing } from '../providers/inventory-validation.js';
 import { monitoringBatch, monitoringInput, monitoringPolicy, monitoringQuery, monitoringResponse } from './host-agent-monitoring-schemas.js';
 import {
   assignInput, configureInput, definitionResponse, detailResponse, emptyInput, heartbeatInput, heartbeatResponse,
+  fleetWaveInput, fleetWavePreview, fleetWaveQuery,
   historyMeta, historyQuery, historyResponse, inviteInput, operationHeader, policyResponse, resultInput,
   serverParams, summaryQuery, summaryResponse, waveInput, waveResponse,
 } from './host-agent-schemas.js';
+
+const scopedMonitoringInput = monitoringInput.omit({ processNames: true, probeUrls: true });
 
 export type HostAgentRouteEnv = AuthEnv & AuthorizationEnv & { Variables: { hostAgentCredential: string } };
 type RouteEnv = HostAgentRouteEnv;
@@ -183,6 +187,59 @@ export default defineApiRoutes((app: Application) => {
     c.header('Idempotency-Replayed', String(result.replayed));
     return c.json({ data: result.data });
   });
+  router.get('/hostAgents/fleetWave', ...browser, requireAccess('update'), describeRoute({
+    tags, operationId: 'previewHostAgentFleetWave', summary: 'List visible bound hosts and eligibility for a release channel',
+    responses: { '200': dataResponse(fleetWavePreview), ...recordErrors },
+  }), apiValidator('query', fleetWaveQuery), async (c) => {
+    const { channel } = c.req.valid('query');
+    const view = await access.view(c.var.authz);
+    return c.json({ data: await db.transaction(async (tx) => {
+      const visible = await access.boundServers(tx, view);
+      const names = new Map(visible.map(({ id, name }) => [id, name]));
+      const rows: z.infer<typeof fleetWavePreview> = [];
+      for (let i = 0; i < visible.length; i += 100) {
+        const ids = visible.slice(i, i + 100).map(({ id }) => id);
+        const permitted = await access.updateIds(tx, c.var.authz, ids);
+        for (const row of await service.fleetCandidates(tx, ids)) {
+          rows.push({ serverId: row.serverId, name: names.get(row.serverId) ?? null, bindingId: row.bindingId,
+            status: !permitted.has(row.serverId) ? 'noPermission' : row.manualUpdate ? 'manual'
+              : row.previewUpdates !== (channel === 'preview') ? 'channel' : 'eligible' });
+        }
+      }
+      return rows.sort((a, b) => (a.name ?? a.serverId).localeCompare(b.name ?? b.serverId));
+    }) });
+  });
+  router.post('/hostAgents/fleetWave', ...browser, requireAccess('update'), monitoringReportBody, describeRoute({
+    tags, operationId: 'createHostAgentFleetWave', summary: 'Assign a version to the exact set of bindings confirmed in the preview',
+    responses: { '200': dataResponse(waveResponse), ...mutationErrors },
+  }), apiValidator('header', operationHeader), apiValidator('json', fleetWaveInput), async (c) => {
+    const input = c.req.valid('json');
+    const version = input.version;
+    const members = [...input.members].sort((a, b) => a.serverId.localeCompare(b.serverId));
+    const serverIds = members.map(({ serverId }) => serverId);
+    const principal = await protection.principal(c);
+    if (!principal) throw denied();
+    const view = await access.view(c.var.authz);
+    const connection = db.connection();
+    const authorize = async (tx: DatabaseConnection) => {
+      for (let i = 0; i < serverIds.length; i += 100) {
+        const ids = serverIds.slice(i, i + 100);
+        if ((await access.visibleIds(tx, view, ids)).length !== ids.length) throw missing();
+        if ((await access.updateIds(tx, c.var.authz, ids)).size !== ids.length) throw denied();
+      }
+    };
+    const result = await executeIdempotentMutation({
+      connection, key: c.req.valid('header')['idempotency-key'], principal, operation: 'hostAgents/fleetWave', input: { version, members },
+      authorize: () => authorize(connection), authorizeReplay: () => authorize(connection),
+      execute: async (tx) => {
+        await authorize(tx);
+        return service.assignWave(tx, serverIds, { id: c.var.authz.identity.principal.id }, version,
+          new Map(members.map(({ serverId, bindingId }) => [serverId, bindingId])));
+      },
+    });
+    c.header('Idempotency-Replayed', String(result.replayed));
+    return c.json({ data: result.data });
+  });
   router.get('/hostAgents/boundServers', ...browser, describeRoute({
     tags, operationId: 'listBoundHostAgentServers', summary: 'List visible servers with an active Agent binding',
     description: 'Requires scoped server View. Includes offline Agents and excludes invitations and revoked bindings.',
@@ -190,6 +247,36 @@ export default defineApiRoutes((app: Application) => {
   }), async (c) => {
     const view = await access.view(c.var.authz);
     return c.json({ data: await db.transaction((tx) => access.boundServers(tx, view)) });
+  });
+  const requireRoot = async (c: Context<RouteEnv>) => {
+    if (c.var.authz.identity.keyScope || !(await c.var.authz.snapshot()).unrestricted) throw denied();
+  };
+  const rootOnly = createMiddleware<RouteEnv>(async (c, next) => {
+    await requireRoot(c);
+    await next();
+  });
+  router.get('/hostAgents/defaults', ...browser, rootOnly, describeRoute({
+    tags, operationId: 'getHostAgentDefaults', summary: 'Read the instance-wide heartbeat and monitoring history defaults',
+    responses: { '200': dataResponse(agentDefaultsResponse), ...recordErrors },
+  }), async (c) => c.json({ data: await readAgentDefaults(db.connection()) }));
+  router.put('/hostAgents/defaults', ...browser, rootOnly, smallBody, describeRoute({
+    tags, operationId: 'configureHostAgentDefaults', summary: 'Set the instance-wide heartbeat and monitoring history defaults',
+    responses: { '200': dataResponse(agentDefaultsResponse), ...mutationErrors },
+  }), apiValidator('header', operationHeader), apiValidator('json', agentDefaultsInput), async (c) => {
+    const input = c.req.valid('json');
+    const principal = await protection.principal(c);
+    if (!principal) throw denied();
+    const authorize = () => requireRoot(c);
+    const result = await executeIdempotentMutation({
+      connection: db.connection(), key: c.req.valid('header')['idempotency-key'], principal, operation: 'hostAgents/defaults', input,
+      authorize, authorizeReplay: authorize,
+      execute: async (tx) => {
+        await authorize();
+        return service.configureDefaults(tx, input);
+      },
+    });
+    c.header('Idempotency-Replayed', String(result.replayed));
+    return c.json({ data: result.data });
   });
   router.get('/hostAgents/:serverId', ...browser, requireAccess(), describeRoute({
     tags, operationId: 'getHostAgentState', summary: 'Get a server’s host Agent state', responses: { '200': dataResponse(detailResponse), ...recordErrors },
@@ -228,7 +315,7 @@ export default defineApiRoutes((app: Application) => {
     const { serverId } = c.req.valid('param');
     const input = c.req.valid('json');
     return c.json(await mutate(c, serverId, 'update', c.req.valid('header')['idempotency-key'], input,
-      (tx, actor) => service.assign(tx, serverId, actor, input.version)));
+      (tx, actor) => 'follow' in input ? service.followFleet(tx, serverId, actor) : service.assign(tx, serverId, actor, input.version)));
   });
   router.get('/hostAgents/:serverId/history', ...browser, requireAccess('history'), describeRoute({
     tags, operationId: 'listHostAgentHistory', summary: 'List a permitted server’s host Agent executions and changes', responses: { '200': listResponse(historyResponse, historyMeta), ...recordErrors },
@@ -247,7 +334,7 @@ export default defineApiRoutes((app: Application) => {
   router.put('/hostAgents/:serverId/monitoring', ...browser, requireAccess('configure'), agentReportBody, describeRoute({
     tags, operationId: 'configureHostAgentMonitoring', summary: 'Set scoped monitoring configuration for a host Agent',
     responses: { '200': dataResponse(monitoringPolicy), ...mutationErrors },
-  }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', monitoringInput), async (c) => {
+  }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', scopedMonitoringInput), async (c) => {
     const { serverId } = c.req.valid('param');
     const input = c.req.valid('json');
     const principal = await protection.principal(c);
@@ -266,10 +353,6 @@ export default defineApiRoutes((app: Application) => {
     return c.json({ data: result.data });
   });
 
-  const rootOnly = createMiddleware<RouteEnv>(async (c, next) => {
-    if (c.var.authz.identity.keyScope || !(await c.var.authz.snapshot()).unrestricted) throw denied();
-    await next();
-  });
   router.get('/hostAgentWorkflows/definitions', ...browser, rootOnly, describeRoute({
     tags, operationId: 'listHostAgentWorkflowDefinitions', summary: 'List the host Agent workflow definitions', responses: { '200': dataResponse(z.array(definitionResponse)), ...apiErrorResponses },
   }), (c) => c.json({ data: [...service.definitions(), app.container.resolve(agentDockerToken).definition()] }));

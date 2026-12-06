@@ -157,6 +157,10 @@ func processRankRows(rows [client.MonitoringTopSize]rankedProcess) []client.Moni
 }
 
 func (s *processScanner) scan(ctx context.Context, root string, names []string) client.MonitoringProcesses {
+	return s.scanResources(ctx, root, names, nil)
+}
+
+func (s *processScanner) scanResources(ctx context.Context, root string, names []string, history *processResources) client.MonitoringProcesses {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var buf [4096]byte
@@ -223,7 +227,8 @@ func (s *processScanner) scan(ctx context.Context, root string, names []string) 
 						break
 					}
 				}
-				if !client.ValidProcessName(string(reading.name)) {
+				rank := history == nil && client.ValidProcessName(string(reading.name))
+				if !rank && history == nil {
 					continue
 				}
 				s.spare[pid] = reading.processCounter
@@ -232,9 +237,15 @@ func (s *processScanner) scan(ctx context.Context, root string, names []string) 
 				rate := delta != 0 && exists && reading.start == prev.start && reading.ticks >= prev.ticks
 				if rate {
 					cpu = min(100, 100*float64(reading.ticks-prev.ticks)/float64(delta))
-					rankProcess(&ranks.cpu, pid, reading, cpu, true, true)
+					if rank {
+						rankProcess(&ranks.cpu, pid, reading, cpu, true, true)
+					}
 				}
-				rankProcess(&ranks.memory, pid, reading, cpu, rate, false)
+				if history != nil {
+					history.observe(string(reading.name), cpu, rate, reading.rss, true)
+				} else if rank {
+					rankProcess(&ranks.memory, pid, reading, cpu, rate, false)
+				}
 			}
 			if err != nil {
 				complete = complete && errors.Is(err, io.EOF)
@@ -243,6 +254,10 @@ func (s *processScanner) scan(ctx context.Context, root string, names []string) 
 		}
 	}
 	s.previous, s.spare, s.previousTotal = s.spare, s.previous, total
+	if history != nil {
+		history.complete = complete && ctx.Err() == nil
+		return client.MonitoringProcesses{}
+	}
 	tracked := make([]client.MonitoringTrackedProcess, len(names))
 	for i, name := range names {
 		state := "unknown"

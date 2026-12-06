@@ -29,9 +29,8 @@ export const inventoryEnUS = {
     title: 'Servers', description: 'Track hosts, their access references, renewal dates, and completed maintenance.',
     new: 'New server', edit: 'Edit server', detail: 'Server details',
     search: 'Search servers', empty: 'No servers yet.',
-    detailTabs: { access: 'Access', maintenance: 'Maintenance', agent: 'Agent connection', monitoring: 'Monitoring' },
-    monitoringUnbound: 'Monitoring is available after an Agent is bound to this server.',
-    monitoringUnsupported: 'This Agent does not provide monitoring samples.',
+    detailTabs: { access: 'Access', maintenance: 'Maintenance' },
+    openMonitoring: 'View monitoring',
   },
   domains: {
     title: 'Domain names', description: 'Maintain domain registrations, DNS providers, and renewals.',
@@ -80,7 +79,7 @@ export const inventoryEnUS = {
   choiceSearch: 'Search choices', choose: 'Choose records', chooseOne: 'Choose a record',
   noChoices: 'No matching choices.', unavailableChoice: 'Unavailable selection',
   clearChoice: 'Clear {{label}}',
-  editor: { tabs: { basic: 'General', access: 'Access', billing: 'Renewal', relations: 'Relations', config: 'Configuration' } },
+  editor: { tabs: { basic: 'General', access: 'Access', billing: 'Renewal', relations: 'Relations', config: 'Configuration', agent: 'Agent connection' } },
   filter: {
     expiry: 'Expiry', expired: 'Expired', today: 'Due today', upcoming: 'Due soon',
     providerId: 'Registrar or DNS provider',
@@ -181,9 +180,8 @@ export const inventoryZhCN: LocaleResource<typeof inventoryEnUS> = {
   servers: {
     title: '服务器', description: '记录服务器、访问标识、到期日期及已完成的维护。',
     new: '新增服务器', edit: '编辑服务器', detail: '服务器详情', search: '搜索服务器', empty: '暂无服务器。',
-    detailTabs: { access: '访问', maintenance: '维护', agent: 'Agent 连接', monitoring: '监控' },
-    monitoringUnbound: '此服务器绑定 Agent 后可查看监控。',
-    monitoringUnsupported: '此 Agent 不提供监控采样。',
+    detailTabs: { access: '访问', maintenance: '维护' },
+    openMonitoring: '查看监控',
   },
   domains: {
     title: '主域名', description: '维护域名注册、DNS 服务商和续费记录。',
@@ -229,7 +227,7 @@ export const inventoryZhCN: LocaleResource<typeof inventoryEnUS> = {
   choiceSearch: '搜索选项', choose: '选择记录', chooseOne: '选择一条记录',
   noChoices: '没有匹配的选项。', unavailableChoice: '所选记录不可用',
   clearChoice: '清空{{label}}',
-  editor: { tabs: { basic: '基本信息', access: '访问与配置', billing: '续费', relations: '关联', config: '配置' } },
+  editor: { tabs: { basic: '基本信息', access: '访问与配置', billing: '续费', relations: '关联', config: '配置', agent: 'Agent 连接' } },
   filter: {
     expiry: '到期状态', expired: '已过期', today: '今日到期', upcoming: '即将到期',
     providerId: '注册商或 DNS 服务商',

@@ -9,7 +9,6 @@ import { expect, it } from 'vitest';
 import enUS from '../../client/locales/en-US.js';
 import InventoryDetails from '../../client/pages/inventory/detail.js';
 import type { HostAgent } from '../../client/pages/host-agents/model.js';
-import type { MonitoringData } from '../../client/pages/host-agents/monitoring-model.js';
 import { NewServerDeployment } from '../../client/pages/inventory/editor.js';
 import InventoryOperation from '../../client/pages/inventory/operations.js';
 import { InventoryFieldsProvider } from '../../client/pages/inventory/permissions.js';
@@ -115,7 +114,7 @@ it('shows only returned field groups and shows their fields only on the selected
     name: 'Restricted Server', managementUrl: null, expiresAt: '2000-01-01',
   }, { permissions: [{ resource: { type: 'composite', id: 'infraBook.deployments' }, actions: ['view'] }] });
   const dialog = within(await screen.findByRole('dialog', { name: 'Restricted Server' }));
-  expect(dialog.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['General', 'Access', 'Renewal', 'Agent connection', 'Monitoring']);
+  expect(dialog.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['General', 'Access', 'Renewal', 'Agent connection']);
   expect(dialog.getByRole('tab', { selected: true })).toHaveTextContent('General');
   expect(dialog.queryByText('Management URL')).not.toBeInTheDocument();
   expect(dialog.queryByText('Expiry date')).not.toBeInTheDocument();
@@ -139,17 +138,15 @@ it('defers related, maintenance and Agent reads until their tabs are selected', 
   const agent: HostAgent = {
     serverId: id, state: 'online', version: '1.2.3', lastSeen: null, inviteExpiresAt: null, os: 'linux', arch: 'amd64', build: 'standard',
     config: { revision: 1, intervalSeconds: null, appliedRevision: 1, effectiveIntervalSeconds: 30 }, update: null, monitoringSupported: true,
-    capabilities: { bind: false, configure: false, update: false, history: false },
-  };
-  const monitoring: MonitoringData = {
-    windowEnd: Date.UTC(2026, 11, 2), os: 'linux', live: null, historical: [], events: [],
-    policy: { revision: 1, processNames: [], probeUrls: [], thresholds: { cpu: null, memory: null, disk: null }, notify: false },
+    capabilities: { bind: false, configure: true, update: false, history: false },
   };
   const lists = [
     'inventory/servers/choices/domains', 'inventory/deployments', 'inventory/dockers', `${serverPath}/maintenance`, agentPath, `${agentPath}/monitoring`,
   ];
   const requests = await renderDetail('/servers', 'servers', { name: 'Monitored Server', notes: null, domains: ['domain-1'] }, {
     permissions: [
+      { resource: { type: 'page', id: 'infraBook.servers' }, actions: ['access'] },
+      { resource: { type: 'settings', id: 'infraBook.hostAgents' }, actions: ['read'] },
       { resource: { type: 'page', id: 'infraBook.deployments' }, actions: ['access'] },
       { resource: { type: 'composite', id: 'infraBook.deployments' }, actions: ['view'] },
       { resource: { type: 'page', id: 'infraBook.dockers' }, actions: ['access'] },
@@ -159,7 +156,6 @@ it('defers related, maintenance and Agent reads until their tabs are selected', 
       'inventory/deployments': { data: [{ id: 'deployment-1', subdomain: 'console' }], meta: { total: 1 } },
       [`${serverPath}/maintenance`]: { data: [], meta: { total: 0 } },
       [agentPath]: { data: agent },
-      [`${agentPath}/monitoring`]: { data: monitoring },
     },
   });
   const dialog = within(await screen.findByRole('dialog', { name: 'Monitored Server' }));
@@ -186,12 +182,9 @@ it('defers related, maintenance and Agent reads until their tabs are selected', 
   expect(connection.queryByRole('button', { name: 'Revoke access' })).not.toBeInTheDocument();
   expect(reads()).toContain(agentPath);
   expect(reads()).not.toContain(`${agentPath}/monitoring`);
-
-  await user.click(dialog.getByRole('tab', { name: 'Monitoring' }));
-  const metrics = within(dialog.getByRole('tabpanel', { name: 'Monitoring' }));
-  expect(await metrics.findByText('No resource samples in this range.')).toBeVisible();
-  expect(metrics.queryByText('Agent version')).not.toBeInTheDocument();
-  expect(reads()).toContain(`${agentPath}/monitoring`);
+  expect(connection.getByRole('link', { name: 'View monitoring' })).toHaveAttribute('href', `/agents/monitoring?server=${id}`);
+  expect(connection.getByRole('button', { name: 'Manage this Agent' })).toHaveAttribute('href', `/settings/host-agents?server=${id}`);
+  expect(dialog.queryByRole('tab', { name: 'Monitoring' })).not.toBeInTheDocument();
 });
 
 it('opens the related panel behind a directly linked deployment form and keeps the tab on close', async () => {
@@ -240,14 +233,18 @@ it('retains the maintenance tab when closing its dialog launched from the tab or
   expect(await dialog.findByRole('tab', { name: 'Maintenance', selected: true })).toBeVisible();
 });
 
-it('shows the used/total hint only on the Configuration tab with reported volume notes', async () => {
+it('keeps inventory overwrite settings and reported disk notes in Agent connection, not hardware configuration', async () => {
   const user = userEvent.setup();
-  await renderDetail('/servers', 'servers', { name: 'Windows Server', agentNotes: 'Windows\n\nC:\\  22.76 / 25.77 GB' });
+  await renderDetail('/servers', 'servers', { name: 'Windows Server', cpu: 4, agentInventorySync: true, agentNotes: 'Windows\n\nC:\\  22.76 / 25.77 GB' });
   const dialog = within(await screen.findByRole('dialog', { name: 'Windows Server' }));
   const hint = 'Disk volumes: used space / total capacity.';
   expect(dialog.queryByText(hint)).not.toBeInTheDocument();
   await user.click(dialog.getByRole('tab', { name: 'Configuration' }));
-  const panel = within(dialog.getByRole('tabpanel', { name: 'Configuration' }));
+  expect(dialog.getByRole('tabpanel', { name: 'Configuration' })).not.toHaveTextContent('Update inventory from Agent');
+  await user.click(dialog.getByRole('tab', { name: 'Agent connection' }));
+  const panel = within(dialog.getByRole('tabpanel', { name: 'Agent connection' }));
+  expect(panel.getByText('Update inventory from Agent').nextElementSibling).toHaveTextContent('Yes');
+  expect(panel.queryByRole('link', { name: 'View monitoring' })).not.toBeInTheDocument();
   expect(panel.getByText(/C:\\\s+22\.76 \/ 25\.77 GB/u)).toBeVisible();
   expect(panel.getByText(hint)).toBeVisible();
 });

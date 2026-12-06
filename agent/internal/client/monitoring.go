@@ -17,12 +17,14 @@ const (
 )
 
 type MonitoringPolicy struct {
-	Revision         int64                `json:"revision"`
-	ProcessNames     []string             `json:"processNames"`
-	ProbeURLs        []string             `json:"probeUrls"`
-	Thresholds       MonitoringThresholds `json:"thresholds"`
-	Notify           bool                 `json:"notify"`
-	TelemetryVersion int                  `json:"telemetryVersion,omitempty"`
+	Revision              int64                `json:"revision"`
+	ProcessNames          []string             `json:"processNames"`
+	ProbeURLs             []string             `json:"probeUrls"`
+	Thresholds            MonitoringThresholds `json:"thresholds"`
+	Notify                bool                 `json:"notify"`
+	TelemetryVersion      int                  `json:"telemetryVersion,omitempty"`
+	SampleIntervalSeconds int                  `json:"sampleIntervalSeconds,omitempty"`
+	TrackedResources      []string             `json:"trackedResources,omitempty"`
 }
 
 type MonitoringThresholds struct {
@@ -56,17 +58,41 @@ func (p *MonitoringPolicy) valid() bool {
 			return false
 		}
 	}
+	if p.SampleIntervalSeconds != 0 && !ValidMonitoringInterval(p.SampleIntervalSeconds) || len(p.TrackedResources) > 16 {
+		return false
+	}
+	for i, name := range p.TrackedResources {
+		if !ValidProcessName(name) || slices.Contains(p.TrackedResources[:i], name) {
+			return false
+		}
+	}
 	return true
+}
+
+func ValidMonitoringInterval(seconds int) bool {
+	return seconds >= 5 && seconds <= 60 && 86400%seconds == 0
 }
 
 type MonitoringSample struct {
 	At int64 `json:"at"`
 	ResourceSnapshot
-	Telemetry *HostTelemetry `json:"telemetry,omitempty"`
+	Telemetry        *HostTelemetry              `json:"telemetry,omitempty"`
+	SpanSeconds      int                         `json:"spanSeconds,omitempty"`
+	ProcessCount     *int                        `json:"processCount,omitempty"`
+	ProcessResources []MonitoringProcessResource `json:"processResources,omitempty"`
+}
+
+const MonitoringSecondsFormat = "seconds"
+
+type MonitoringProcessResource struct {
+	Name       string   `json:"name"`
+	CPUPercent *float64 `json:"cpuPercent"`
+	RSSBytes   *uint64  `json:"rssBytes"`
 }
 
 type MonitoringReport struct {
 	ID      string             `json:"id"`
+	Format  string             `json:"format,omitempty"`
 	Samples []MonitoringSample `json:"samples"`
 	Live    *MonitoringLive    `json:"live,omitempty"`
 }

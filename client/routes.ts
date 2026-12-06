@@ -1,6 +1,6 @@
 import dataBackupRoutes from './pages/settings/data-backup/routes.js';
 import databaseExplorerRoutes from './pages/settings/database-explorer/routes.js';
-import { Activity, Building2, ChartLine, ClipboardList, Container, Globe, Home, Layers, LayoutDashboard, Network, Server } from 'lucide-react';
+import { Activity, Building2, ChartLine, Container, Globe, Home, Layers, LayoutDashboard, Network, Server } from 'lucide-react';
 import personalSettingsRoutes from './pages/me/routes.js';
 import hostAgentSettingsRoutes from './pages/settings/host-agents/routes.js';
 import inventoryRemindersRoutes, { inventoryReminderDetailRoutes } from './pages/settings/inventory-reminders/routes.js';
@@ -123,7 +123,7 @@ const appRoutes: AppClientRouteContribution = defineAppRoutes([
       },
       {
         name: 'agentHealth', path: '/agents/health', auth: 'required', authz: agentPage,
-        navigation: { title: 'hostAgents.workspace.health', icon: Activity },
+        breadcrumb: { title: 'hostAgents.workspace.monitoring' },
         componentLoader: () => import('./pages/host-agents/health.js'),
       },
       {
@@ -160,7 +160,7 @@ const appRoutes: AppClientRouteContribution = defineAppRoutes([
       },
       {
         name: 'agentOperations', path: '/agents/operations', auth: 'required', authz: agentPage,
-        navigation: { title: 'hostAgents.workspace.operations', icon: ClipboardList },
+        breadcrumb: { title: 'hostAgents.workspace.operations' },
         componentLoader: () => import('./pages/host-agents/operations.js'),
       },
     ],

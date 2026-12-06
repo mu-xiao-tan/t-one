@@ -1,6 +1,7 @@
 import type { DatabaseConnection, DatabaseManager, RepositoryRecord } from '@nocobase/db';
 import { monitoringDay, monitoringMinute, type MonitoringSample } from '../routes/host-agent-monitoring-schemas.js';
 import { compactMonitoringTelemetry, storeMonitoringTelemetry } from './host-agent-telemetry-history.js';
+import { compactSecondsMonitoring } from './host-agent-monitoring-tiers.js';
 
 const samples = 'infraHostMonitorSamples';
 const rollups = 'infraHostMonitorRollups';
@@ -73,6 +74,7 @@ export async function monitoringHistory(db: DatabaseConnection, serverId: string
 }
 
 export async function compactMonitoring(db: DatabaseManager, now: number) {
+  await compactSecondsMonitoring(db, now);
   const conn = db.connection();
   const oldest = Math.floor((now - 30 * monitoringDay) / tenMinutes) * tenMinutes;
   await conn.query.deleteFrom(samples).where('at', '<', oldest).execute();

@@ -2,7 +2,7 @@ import type { LocaleResource } from '@nocobase/i18n';
 import type enUS from './agent-docker-en-US.js';
 
 const zhCN: LocaleResource<typeof enUS> = {
-  title: 'Docker',
+  title: '容器运行',
   description: '查看所选服务器上报的容器，并为主机明确允许的 Compose 服务管理镜像更新。',
   permission: { title: '更新', description: '为授权范围内的服务器设置自动更新窗口，或确认已检测到的镜像更新。', scope: '可更新 Docker 的服务器' },
   inventory: '容器清单', refresh: '刷新', noServers: '暂无可查看的已绑定服务器。',

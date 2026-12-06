@@ -67,7 +67,7 @@ function EditCheck({ title, check, candidates }: { readonly title: string; reado
       <CheckFeedbackForm id={formId} values={() => draft} savedValues={initial.fields} submitting={save.busy} submit={submit}
         error={save.error} errorContent={save.error ? <><p>{t(checkError(save.error, save.pending))}</p>{save.error instanceof ApiClientError && save.error.status === 401 ? <SignInAgain /> : null}</> : undefined}
         fieldMessage={(violation) => violation.field.startsWith('target.host') ? t('agentChecks.hostHint')
-          : violation.field.startsWith('target.name') ? t('agentChecks.processHint')
+          : violation.field.startsWith('target.name') ? t(draft.match ? 'agentChecks.commandNameHint' : 'agentChecks.processHint')
             : violation.field.startsWith('target.path') ? t('agentChecks.pathHint')
               : violation.field.startsWith('target.statusMax') && Number(draft.statusMax) < Number(draft.statusMin) ? t('agentChecks.reversedStatus')
                 : t('agentChecks.invalidField')}>

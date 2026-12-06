@@ -7,20 +7,20 @@ const rollups = 'infraHostTelemetryRollups';
 const tenMinutes = 10 * monitoringMinute;
 const catalogLimit = monitoringTelemetryChoiceLimit - 1;
 
-type Values = (number | null)[];
+export type Values = (number | null)[];
 type Aggregate = { sum: number; min: number; max: number; count: number };
-type Metrics = (Aggregate | null)[];
+export type Metrics = (Aggregate | null)[];
 type DimensionRow = RepositoryRecord & { serverId: string; bindingId: string; key: string; label: string; at: number };
 type SampleRow = DimensionRow & { values: Values };
 type RollupRow = DimensionRow & { metrics: Metrics; labelAt: number };
 
-function* readings(telemetry: MonitoringTelemetry) {
+export function* telemetryReadings(telemetry: MonitoringTelemetry) {
   if (telemetry.load) {
     const { one, five, fifteen } = telemetry.load;
     yield { key: 'load', label: 'load', values: [one, five, fifteen] satisfies Values };
   }
   const volumeTotal = sumHostVolumes(telemetry.volumes);
-  // 按同一分钟的卷采样合计，不能用各卷汇总桶的极值或百分比倒推。
+  // 同一采样时刻的卷采样合计，不能用各卷汇总桶的极值或百分比倒推。
   if (volumeTotal) {
     const { usedBytes, totalBytes } = volumeTotal;
     yield { key: hostVolumeTotalKey, label: hostVolumeTotalKey, values: [100 * usedBytes / totalBytes, usedBytes, totalBytes] satisfies Values };
@@ -36,9 +36,9 @@ function* readings(telemetry: MonitoringTelemetry) {
   }
 }
 
-const emptyMetrics = (): Metrics => [null, null, null, null, null, null];
+export const emptyMetrics = (): Metrics => [null, null, null, null, null, null];
 
-function presentMetrics(metrics: Metrics) {
+export function presentMetrics(metrics: Metrics) {
   return metrics.map((value) => value && { avg: value.sum / value.count, min: value.min, max: value.max, count: value.count });
 }
 
@@ -51,7 +51,7 @@ export async function storeMonitoringTelemetry(tx: DatabaseConnection, serverId:
   const rows: SampleRow[] = [];
   for (const { at, telemetry } of eligible) {
     if (!telemetry || existing.has(at)) continue;
-    for (const reading of readings(telemetry)) rows.push({ ...reading, at, bindingId, serverId });
+    for (const reading of telemetryReadings(telemetry)) rows.push({ ...reading, at, bindingId, serverId });
   }
   // 兼容 SQLite 的参数上限；Repository 统一处理各方言的 JSON 编码。
   for (let i = 0; i < rows.length; i += 100) {
@@ -60,7 +60,7 @@ export async function storeMonitoringTelemetry(tx: DatabaseConnection, serverId:
   }
 }
 
-function add(metrics: Metrics, values: Values) {
+export function addTelemetry(metrics: Metrics, values: Values) {
   values.forEach((value, index) => {
     if (value === null) return;
     const prior = metrics[index];
@@ -117,7 +117,7 @@ export async function monitoringTelemetryHistory(db: DatabaseConnection, binding
   for (const row of recent) {
     const at = Math.floor(Number(row.at) / width) * width;
     const metrics = groups.get(at) ?? emptyMetrics();
-    add(metrics, row.values);
+    addTelemetry(metrics, row.values);
     groups.set(at, metrics);
   }
   const points = [...groups].sort(([a], [b]) => a - b).map(([at, metrics]) => ({
@@ -150,7 +150,7 @@ export async function compactMonitoringTelemetry(db: DatabaseManager, oldest: nu
           group.label = row.label;
           group.labelAt = labelAt;
         }
-        add(group.metrics, row.values);
+        addTelemetry(group.metrics, row.values);
         groups.set(key, group);
       }
       const repo = tx.repository<RollupRow>(rollups);

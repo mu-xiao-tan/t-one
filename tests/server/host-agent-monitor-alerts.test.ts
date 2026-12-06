@@ -5,7 +5,7 @@ import { authorizationToken } from '@nocobase/app-plugin-authorization/server';
 import { notificationServiceToken } from '@nocobase/app-plugin-notification/server';
 import { createAppTest } from '@nocobase/app-testing/server';
 import { selection } from '@nocobase/authorization/core';
-import { databaseManagerToken } from '@nocobase/db';
+import { databaseManagerToken, type DatabaseManager } from '@nocobase/db';
 import { expect, vi } from 'vitest';
 import { submitMonitoringAlerts } from '../../server/providers/host-agent-monitor-alert-notification.js';
 import { scanMonitoringAlerts } from '../../server/providers/host-agent-monitor-alerts.js';
@@ -60,9 +60,15 @@ async function bind(admin: TestSession, send: (path: string, init: RequestInit) 
   };
 }
 
+async function seedLegacy(db: DatabaseManager, serverId: string, probeUrls = [probe], notify = false) {
+  await db.repository('infraHostMonitorPolicies').createOne({ values: {
+    serverId, revision: 0, processNames: [tracked], probeUrls, thresholds: { cpu: null, memory: null, disk: null }, notify,
+  } });
+}
+
 async function configure(admin: TestSession, id: string, expectedRevision: number, notify = false, cpu: number | null = 70) {
   const response = await admin.fetch(policyPath(id), request({
-    expectedRevision, processNames: [tracked], probeUrls: [probe], thresholds: { cpu, memory: null, disk: null }, notify,
+    expectedRevision, thresholds: { cpu, memory: null, disk: null }, notify,
   }, 'PUT'));
   expect(response.status).toBe(200);
 }
@@ -93,9 +99,10 @@ test('requires three contiguous observations on each side; unknown, staleness an
   const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
   const server = await createServer(admin, 'Monitoring observations');
   const agent = await bind(admin, send, server);
+  const db = app.container.resolve(databaseManagerToken);
+  await seedLegacy(db, server);
   await configure(admin, server, 0);
   const base = Date.now();
-  const db = app.container.resolve(databaseManagerToken);
   async function emit(offset: number, state: 'bad' | 'good' | 'unknown', revision = 1) {
     const at = base + offset;
     vi.setSystemTime(at);
@@ -134,10 +141,11 @@ test('requires three contiguous observations on each side; unknown, staleness an
   }
 });
 
-test('a missing minute breaks an alert streak even while the prior reading is fresh enough to display', async ({ testApp, request: send }) => {
+test('a missing minute breaks an alert streak even while the prior reading is fresh enough to display', async ({ app, testApp, request: send }) => {
   const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
   const server = await createServer(admin, 'Missing monitor minute');
   const agent = await bind(admin, send, server);
+  await seedLegacy(app.container.resolve(databaseManagerToken), server);
   await configure(admin, server, 0);
   const base = Date.now();
   try {
@@ -221,13 +229,10 @@ test('sends exactly one generic inbox message only for the active owner’s visi
   // Create the revoked event first and revoke it immediately, before reporting the other servers.
   for (const server of [revoked, visible, hidden, optedOut]) {
     const agent = await bind(admin, send, server);
-    const response = await admin.fetch(policyPath(server), request({
-      expectedRevision: 0, processNames: [tracked], probeUrls: [], thresholds: { cpu: null, memory: null, disk: null }, notify: server !== optedOut,
-    }, 'PUT'));
-    expect(response.status).toBe(200);
+    await seedLegacy(db, server, [], server !== optedOut);
     await agent.ping();
     const now = Date.now();
-    for (let i = 0; i < 3; ++i) await agent.report({ ...observation(now + i, 'bad'), probes: [] });
+    for (let i = 0; i < 3; ++i) await agent.report({ ...observation(now + i, 'bad', 0), probes: [] });
     expect(await events(admin, server)).toEqual([`process:${tracked}:fault`]);
     if (server === revoked) expect((await admin.fetch(`${serverPath(revoked)}/revoke`, request({}))).status).toBe(200);
   }

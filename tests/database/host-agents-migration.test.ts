@@ -183,3 +183,22 @@ describeMigration('202612060005_add_host_agent_preview_updates', {
     expect(await connection.repository('infraHostAgentUpdates').findOne({ filter: { id: existingUpdate.id } })).toMatchObject(existingUpdate);
   },
 });
+
+describeMigration('202612060010_agent_management_defaults', {
+  sources,
+  async before({ connection }) {
+    await connection.query.insertInto('infraServers').values(server).execute();
+    await connection.repository('infraHostAgentBindings').createOne({ values: existingBinding });
+    await connection.query.insertInto('infraHostAgentTargets').values({ serverId: server.id, bindingId: existingBinding.id, revision: 3, intervalSeconds: 45 }).execute();
+  },
+  async up({ connection, expectCollection }) {
+    await expectCollection('infraAgentDefaults').toHaveField('hostRetention', { type: 'json', nullable: false });
+    await expectCollection('infraHostMonitorAlertStates').toHaveField('checkStartedAt', { type: 'bigInt', nullable: true });
+    expect(await connection.repository('infraHostAgentTargets').findOne({ filter: { serverId: server.id } })).toMatchObject({ bindingId: existingBinding.id, revision: 3, intervalSeconds: 45, manualUpdate: null });
+  },
+  async down({ connection, expectCollection }) {
+    await expectCollection('infraHostAgentTargets').not.toHaveField('manualUpdate');
+    await expectCollection('infraHostMonitorAlertStates').not.toHaveField('checkStartedAt');
+    expect(await connection.repository('infraHostAgentTargets').findOne({ filter: { serverId: server.id } })).toMatchObject({ bindingId: existingBinding.id, revision: 3, intervalSeconds: 45 });
+  },
+});

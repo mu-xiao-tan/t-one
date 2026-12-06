@@ -1,6 +1,7 @@
 import { ApiClientError } from '@nocobase/app-client';
 import { useTranslation } from '@nocobase/i18n/client';
 import { useId, useState } from 'react';
+import { Link } from 'react-router';
 import { FeedbackForm } from '#components/feedback-form';
 import { PendingButton } from '#components/pending-button';
 import { StatusBadge } from '#components/status-badge';
@@ -16,21 +17,18 @@ import { monitoringMetricKeys, monitoringMetrics, useMonitoring, type Monitoring
 import { mutationError, useAgentMutation } from './mutation.js';
 
 interface PolicyFields {
-  readonly processNames: string;
-  readonly probeUrls: string;
+  readonly trackedResources: string;
   readonly thresholds: Readonly<Record<MonitoringMetric, string>>;
   readonly notify: boolean;
 }
 
 interface ParsedPolicy {
-  readonly processNames: string[] | undefined;
-  readonly probeUrls: string[] | undefined;
+  readonly trackedResources: string[] | undefined;
   readonly cpu: number | null | undefined;
   readonly memory: number | null | undefined;
   readonly disk: number | null | undefined;
 }
-
-type PolicyInput = Omit<MonitoringPolicy, 'revision'> & { readonly expectedRevision: number };
+type PolicyInput = Pick<MonitoringPolicy, 'thresholds' | 'notify' | 'trackedResources'> & { readonly expectedRevision: number };
 
 export function AgentMonitoringPolicy({ serverId, connection }: { readonly serverId: string; readonly connection: AgentConnection }) {
   const { t } = useTranslation();
@@ -39,6 +37,7 @@ export function AgentMonitoringPolicy({ serverId, connection }: { readonly serve
   return (
     <section aria-labelledby={headingId} className='flex min-w-0 flex-col gap-3 border-t pt-4'>
       <h4 id={headingId} className='text-sm font-semibold'>{t('hostAgents.monitoring.policy.title')}</h4>
+      <p className='text-sm text-muted-foreground'>{t('hostAgents.monitoring.policy.checksHint')} <Link className='underline' to='/agents/checks'>{t('agentChecks.title')}</Link></p>
       {read.error || !read.data ? <ReadFeedback identity={read.path} error={read.error} retry={read.reload} /> : null}
       {read.error && read.data ? <p className='text-sm text-muted-foreground'>{t('listFeedback.refreshFailed')}</p> : null}
       {read.data ? (
@@ -94,10 +93,10 @@ function PolicyForm({ serverId, policy, readFailed }: {
   async function submit() {
     if (!canSubmit) return;
     setAttempted(true);
-    const { processNames, probeUrls, cpu, memory, disk } = parsed;
-    const input = retry ?? (processNames && probeUrls && cpu !== undefined && memory !== undefined && disk !== undefined ? {
+    const { trackedResources, cpu, memory, disk } = parsed;
+    const input = retry ?? (trackedResources && cpu !== undefined && memory !== undefined && disk !== undefined ? {
       expectedRevision: restoring ? restoredRevision : expectedRevision,
-      processNames, probeUrls, thresholds: { cpu, memory, disk }, notify: fields.notify,
+      trackedResources, thresholds: { cpu, memory, disk }, notify: fields.notify,
     } : undefined);
     if (input && await save.run(input)) {
       setDraft(undefined);
@@ -112,7 +111,7 @@ function PolicyForm({ serverId, policy, readFailed }: {
       error={error ? save.error : undefined}
       errorContent={error ? <><p>{t(error)}</p>{save.error instanceof ApiClientError && save.error.status === 401 ? <SignInAgain /> : null}</> : undefined}
       fieldMessage={(violation) => {
-        if (violation.field === 'processNames' || violation.field === 'probeUrls') return t(`hostAgents.monitoring.policy.${violation.field}.invalid`);
+        if (violation.field.startsWith('trackedResources')) return t('hostAgents.monitoring.policy.trackedResources.invalid');
         if (violation.field.startsWith('thresholds.')) return t('hostAgents.monitoring.policy.thresholdInvalid');
       }}>
       {leave.dialog}
@@ -146,10 +145,7 @@ function PolicyInputs({ fields, change, disabled, invalid }: {
   const id = useId();
   return (
     <FieldGroup className='gap-3'>
-      <div className='grid min-w-0 gap-3 md:grid-cols-2'>
-        <PolicyListInput name='processNames' value={fields.processNames} onChange={(processNames) => change({ processNames })} disabled={disabled} invalid={!!invalid && !invalid.processNames} />
-        <PolicyListInput name='probeUrls' value={fields.probeUrls} onChange={(probeUrls) => change({ probeUrls })} disabled={disabled} invalid={!!invalid && !invalid.probeUrls} />
-      </div>
+      <PolicyListInput value={fields.trackedResources} onChange={(trackedResources) => change({ trackedResources })} disabled={disabled} invalid={!!invalid && !invalid.trackedResources} />
       <FieldSet className='gap-2'>
         <FieldLegend variant='label'>{t('hostAgents.monitoring.policy.thresholds')}</FieldLegend>
         <FieldDescription id={`${id}-thresholds`}>{t('hostAgents.monitoring.policy.thresholdHint')}</FieldDescription>
@@ -181,8 +177,7 @@ function PolicyInputs({ fields, change, disabled, invalid }: {
   );
 }
 
-function PolicyListInput({ name, value, onChange, disabled, invalid }: {
-  readonly name: 'processNames' | 'probeUrls';
+function PolicyListInput({ value, onChange, disabled, invalid }: {
   readonly value: string;
   readonly onChange: (text: string) => void;
   readonly disabled: boolean;
@@ -192,12 +187,11 @@ function PolicyListInput({ name, value, onChange, disabled, invalid }: {
   const id = useId();
   return (
     <Field className='min-w-0' data-invalid={invalid || undefined}>
-      <FieldLabel htmlFor={id}>{t(`hostAgents.monitoring.policy.${name}.label`)}</FieldLabel>
-      <Textarea id={id} name={name} value={value} onChange={(event) => onChange(event.currentTarget.value)} disabled={disabled}
-        className='max-h-48' autoComplete='off' spellCheck={false} inputMode={name === 'probeUrls' ? 'url' : undefined}
-        aria-invalid={invalid} aria-describedby={`${id}-hint${invalid ? ` ${id}-error` : ''}`} />
-      <FieldDescription id={`${id}-hint`}>{t(`hostAgents.monitoring.policy.${name}.hint`)}</FieldDescription>
-      {invalid ? <FieldError id={`${id}-error`}>{t(`hostAgents.monitoring.policy.${name}.invalid`)}</FieldError> : null}
+      <FieldLabel htmlFor={id}>{t('hostAgents.monitoring.policy.trackedResources.label')}</FieldLabel>
+      <Textarea id={id} name='trackedResources' value={value} onChange={(event) => onChange(event.currentTarget.value)} disabled={disabled}
+        className='max-h-48' autoComplete='off' spellCheck={false} aria-invalid={invalid} aria-describedby={`${id}-hint${invalid ? ` ${id}-error` : ''}`} />
+      <FieldDescription id={`${id}-hint`}>{t('hostAgents.monitoring.policy.trackedResources.hint')}</FieldDescription>
+      {invalid ? <FieldError id={`${id}-error`}>{t('hostAgents.monitoring.policy.trackedResources.invalid')}</FieldError> : null}
     </Field>
   );
 }
@@ -216,23 +210,19 @@ function RevisionInput({ value, onChange, disabled }: { readonly value: string; 
 
 function policyFields(policy: MonitoringPolicy): PolicyFields {
   return {
-    processNames: policy.processNames.join('\n'),
-    probeUrls: policy.probeUrls.join('\n'),
+    trackedResources: policy.trackedResources?.join('\n') ?? '',
     thresholds: { cpu: policy.thresholds.cpu?.toString() ?? '', memory: policy.thresholds.memory?.toString() ?? '', disk: policy.thresholds.disk?.toString() ?? '' },
     notify: policy.notify,
   };
 }
 
 function policyValues(fields: PolicyFields): ParsedPolicy {
-  const processNames = lines(fields.processNames);
-  const probeUrls = lines(fields.probeUrls);
+  const trackedResources = lines(fields.trackedResources);
   const utf8 = new TextEncoder();
-  const validNames = processNames.length <= 16 && new Set(processNames).size === processNames.length &&
-    processNames.every((name) => !/[\p{Cc}]/u.test(name) && utf8.encode(name).length <= 64);
-  const validUrls = probeUrls.length <= 4 && new Set(probeUrls).size === probeUrls.length && probeUrls.every(validProbe);
+  const validNames = trackedResources.length <= 16 && new Set(trackedResources).size === trackedResources.length &&
+    trackedResources.every((name) => !/[\p{Cc}]/u.test(name) && utf8.encode(name).length <= 64);
   return {
-    processNames: validNames ? processNames : undefined,
-    probeUrls: validUrls ? probeUrls : undefined,
+    trackedResources: validNames ? trackedResources : undefined,
     cpu: threshold(fields.thresholds.cpu),
     memory: threshold(fields.thresholds.memory),
     disk: threshold(fields.thresholds.disk),
@@ -248,16 +238,4 @@ function threshold(value: string) {
   if (!text) return null;
   const amount = Number(text.replace(',', '.'));
   return /^\d*(?:[.,]\d*)?$/u.test(text) && Number.isFinite(amount) && amount >= 0 && amount <= 100 ? amount : undefined;
-}
-
-function validProbe(value: string) {
-  if (value.length > 240 || !value.startsWith('https://') || /[\s\\?#]/u.test(value) || value.slice(8).split('/')[0].includes('@')) return false;
-  try {
-    const { hostname, port } = new URL(value);
-    // Public reachability and the resolved destination are enforced by the server and Agent.
-    return !port && /^(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z](?:[a-z\d-]{0,61}[a-z\d])?$/iu.test(hostname) &&
-      !/\.(?:local|localhost|internal|test|invalid|example|onion|arpa)$/iu.test(hostname);
-  } catch {
-    return false;
-  }
 }

@@ -52,7 +52,8 @@ func sameMonitoringRevision(left, right *client.MonitoringPolicy) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
-	return left.Revision == right.Revision && left.TelemetryVersion == right.TelemetryVersion
+	return left.Revision == right.Revision && left.TelemetryVersion == right.TelemetryVersion &&
+		left.SampleIntervalSeconds == right.SampleIntervalSeconds
 }
 
 func (app application) monitor(ctx context.Context, id identity, key [32]byte, latest *atomic.Pointer[monitoringUpdate], wake <-chan struct{}) {
@@ -69,6 +70,11 @@ func (app application) monitor(ctx context.Context, id identity, key [32]byte, l
 	var telemetrySampler hostTelemetrySampler
 	var scanner processScanner
 	var lastMinute, sampledAt time.Time
+	var secondsAt, secondsSampledAt time.Time
+	var secondsInterval time.Duration
+	var secondsSampler resourceSampler
+	var secondsTelemetry hostTelemetrySampler
+	var secondsScanner processScanner
 	var lastStorageError string
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -89,8 +95,24 @@ func (app application) monitor(ctx context.Context, id identity, key [32]byte, l
 		}
 		now := time.Now()
 		minute := now.Truncate(monitoringMinute)
-		timer.Reset(time.Until(minute.Add(monitoringMinute)))
 		update := latest.Load()
+		var policy *client.MonitoringPolicy
+		if update != nil {
+			policy = update.policy
+		}
+		interval := time.Duration(0)
+		if policy != nil {
+			interval = time.Duration(policy.SampleIntervalSeconds) * time.Second
+		}
+		next := minute.Add(monitoringMinute)
+		var second time.Time
+		if interval > 0 {
+			second = now.Truncate(interval)
+			if nextSecond := second.Add(interval); nextSecond.Before(next) {
+				next = nextSecond
+			}
+		}
+		timer.Reset(time.Until(next))
 		if spool == nil && update != nil && update.policy != nil {
 			spool, err = openMonitoringSpool(app.paths.state, key, true)
 			reportStorageError(err)
@@ -115,53 +137,85 @@ func (app application) monitor(ctx context.Context, id identity, key [32]byte, l
 			reportStorageError(spool.prune(now))
 			continue
 		}
-		if !minute.After(lastMinute) {
-			continue
+		if interval != secondsInterval {
+			secondsAt = time.Time{}
+			secondsInterval = interval
 		}
-		// Don't treat a skipped minute or a short startup interval as a full minute.
-		if !minute.Equal(lastMinute.Add(monitoringMinute)) || now.Sub(sampledAt) < monitoringMinute/2 {
-			sampler = resourceSampler{}
-			telemetrySampler = hostTelemetrySampler{}
-			scanner = processScanner{}
-		}
-		lastMinute, sampledAt = minute, now
-		resources := sampler.monitorSample()
-		sample := client.MonitoringSample{At: minute.UnixMilli()}
-		if resources != nil {
-			sample.ResourceSnapshot = *resources
-		}
-		if update != nil && update.policy.TelemetryVersion == 1 || update == nil && spool.wasRecordingTelemetry() {
-			sample.Telemetry = telemetrySampler.sample(now)
-		} else {
-			telemetrySampler = hostTelemetrySampler{}
-		}
-		if err := spool.prune(now); err != nil {
-			reportStorageError(err)
-		} else {
+		if interval > 0 && second.After(secondsAt) {
+			if !second.Equal(secondsAt.Add(interval)) || now.Sub(secondsSampledAt) < interval/2 {
+				secondsSampler = resourceSampler{}
+				secondsTelemetry = hostTelemetrySampler{cadence: interval}
+				secondsScanner = processScanner{}
+			}
+			secondsAt, secondsSampledAt = second, now
+			sample := client.MonitoringSample{At: second.UnixMilli(), SpanSeconds: policy.SampleIntervalSeconds}
+			if resources := secondsSampler.monitorSample(); resources != nil {
+				sample.ResourceSnapshot = *resources
+			}
+			sample.Telemetry = secondsTelemetry.sample(now)
+			processes := processResources{names: policy.TrackedResources}
+			secondsScanner.scanResources(ctx, "/proc", nil, &processes)
+			processes.addTo(&sample)
 			reportStorageError(spool.append(sample))
 		}
-		if update == nil || latest.Load() != update || ctx.Err() != nil {
-			// During an offline restart only the resource timeline is retained.
+		if minute.After(lastMinute) {
+			// Preserve full-minute CPU deltas and the minute cadence of fault/recovery observations.
+			if !minute.Equal(lastMinute.Add(monitoringMinute)) || now.Sub(sampledAt) < monitoringMinute/2 {
+				sampler = resourceSampler{}
+				telemetrySampler = hostTelemetrySampler{}
+				scanner = processScanner{}
+			}
+			lastMinute, sampledAt = minute, now
+			resources := sampler.monitorSample()
+			sample := client.MonitoringSample{At: minute.UnixMilli()}
+			if resources != nil {
+				sample.ResourceSnapshot = *resources
+			}
+			if policy != nil && policy.TelemetryVersion == 1 || update == nil && spool.wasRecordingTelemetry() {
+				sample.Telemetry = telemetrySampler.sample(now)
+			} else {
+				telemetrySampler = hostTelemetrySampler{}
+			}
+			if interval == 0 {
+				if err := spool.prune(now); err != nil {
+					reportStorageError(err)
+				} else {
+					reportStorageError(spool.append(sample))
+				}
+			}
+			if policy != nil && latest.Load() == update && ctx.Err() == nil {
+				live := collectMonitoringLive(ctx, policy, &scanner, resources)
+				live.Telemetry = sample.Telemetry
+				if time.Since(now) < monitoringLiveTTL-monitoringSendTime && latest.Load() == update && ctx.Err() == nil {
+					// Live process/probe data is never written to disk or retried as a later observation.
+					_ = app.sendMonitoring(ctx, id, client.MonitoringReport{ID: newMonitoringID(), Samples: []client.MonitoringSample{}, Live: &live})
+				}
+			}
+		}
+		if policy == nil || latest.Load() != update || ctx.Err() != nil {
 			continue
 		}
-		policy := update.policy
-		live := collectMonitoringLive(ctx, policy, &scanner, resources)
-		live.Telemetry = sample.Telemetry
-		if time.Since(now) < monitoringLiveTTL-monitoringSendTime && latest.Load() == update && ctx.Err() == nil {
-			// Live process/probe data is never written to disk or retried as a later observation.
-			_ = app.sendMonitoring(ctx, id, client.MonitoringReport{ID: newMonitoringID(), Samples: []client.MonitoringSample{}, Live: &live})
-		}
-		batches, err := spool.pending(time.Now())
+		batches, err := spool.pendingForPolicy(time.Now(), interval > 0)
 		if err != nil {
 			reportStorageError(err)
 			continue
 		}
-		for _, batch := range batches[:min(monitoringMaxSends, len(batches))] {
+		sent := 0
+		for _, batch := range batches {
+			if sent == monitoringMaxSends || interval > 0 && time.Until(next) <= 250*time.Millisecond {
+				break
+			}
+			sent++
 			if ctx.Err() != nil || latest.Load() != update {
 				break
 			}
 			if err := spool.send(batch, func(report client.MonitoringReport) error {
-				return app.sendMonitoring(ctx, id, report.ForMonitoringPolicy(policy))
+				if interval == 0 {
+					return app.sendMonitoring(ctx, id, report.ForMonitoringPolicy(policy))
+				}
+				sendCtx, cancel := context.WithDeadline(ctx, next)
+				defer cancel()
+				return app.sendMonitoring(sendCtx, id, report.ForMonitoringPolicy(policy))
 			}); err != nil {
 				break // Keep the immutable payload and UUID for the next attempt.
 			}

@@ -18,6 +18,8 @@ import { AccessFeedback, ReadFeedback } from '../../inventory/feedback.js';
 import { inventoryPath, maxSearchLength, recordName, useInventoryAccess, type InventoryDetail, type InventoryList } from '../../inventory/model.js';
 import { SettingsModulePage } from '../settings-module-page.js';
 import { SettingsError } from '../shared.js';
+import { AgentDefaults } from './defaults.js';
+import { FleetWave } from './fleet-wave.js';
 import { UpdateWaveForm } from './update-wave.js';
 
 const serversPage = { resource: { type: 'page', id: inventoryResource('servers') }, action: 'access' } as const;
@@ -37,7 +39,10 @@ export default function HostAgentSettings() {
       actions={workflows.can ? <Button type='button' variant='outline' nativeButton={false} render={<Link to='/settings/workflows/definitions' />}>{t('settings.workflows.title')}</Button> : null}>
       {!page.can ? <AccessFeedback access={page} /> : !view.can ? <AccessFeedback access={view} /> : (
         <div key={identity} className='space-y-4'>
-          {id && serverIdPattern.test(id) ? <SelectedServer key={id} id={id} /> : <ServersOverview />}
+          {id && serverIdPattern.test(id) ? <SelectedServer key={id} id={id} /> : <>
+            {workflows.can ? <AgentDefaults /> : null}
+            <ServersOverview />
+          </>}
         </div>
       )}
     </SettingsModulePage>
@@ -82,6 +87,8 @@ function ServersOverview() {
   }
 
   return (
+    <>
+    {waveAccess.can ? <FleetWave /> : null}
     <Card>
       <CardHeader><CardTitle>{t('inventory.servers.title')}</CardTitle></CardHeader>
       <CardContent className='space-y-3'>
@@ -120,6 +127,7 @@ function ServersOverview() {
         {rows && (page > 1 || total > pageSize) ? <AgentPaging page={page} pageSize={pageSize} total={total} busy={list.loading} onPage={changePage} /> : null}
       </CardContent>
     </Card>
+    </>
   );
 }
 

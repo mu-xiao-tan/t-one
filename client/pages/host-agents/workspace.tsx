@@ -41,7 +41,7 @@ export function BoundServerSelect({ servers, value, onValueChange }: {
 }
 
 export function AgentWorkspace({ page, children }: {
-  readonly page: 'health' | 'monitoring' | 'operations';
+  readonly page: 'monitoring' | 'operations';
   readonly children: (server: BoundServer) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -49,7 +49,8 @@ export function AgentWorkspace({ page, children }: {
   const view = useInventoryAccess('servers', 'view');
   const read = useBoundServers(view.can);
   const servers = read.servers;
-  const selected = servers?.find(({ id }) => id === params.get('server')) ?? servers?.[0];
+  const requested = params.get('server');
+  const selected = requested === null ? servers?.[0] : servers?.find(({ id }) => id === requested);
   const [pins, , { loaded }] = useUserPreference(pinsKey, { defaultValue: noPins, parse: parsePins });
   const store = useUserPreferenceStore();
   const toast = useToaster();
@@ -76,15 +77,15 @@ export function AgentWorkspace({ page, children }: {
     }
   }
 
-  const selection = view.can && servers && selected ? (
+  const selection = view.can && servers?.length ? (
     <div className='flex max-w-full min-w-0 items-end gap-2'>
-      <div className='w-64 max-w-full min-w-0'><BoundServerSelect servers={servers} value={selected.id} onValueChange={selectServer} /></div>
-      <Button type='button' size='icon' variant='outline' className='max-md:size-11' disabled={!loaded || saving} aria-pressed={pinned}
+      <div className='w-64 max-w-full min-w-0'><BoundServerSelect servers={servers} value={selected?.id ?? null} onValueChange={selectServer} /></div>
+      {selected ? <Button type='button' size='icon' variant='outline' className='max-md:size-11' disabled={!loaded || saving} aria-pressed={pinned}
         aria-label={t(pinned ? 'hostAgents.workspace.unpinServer' : 'hostAgents.workspace.pinServer', { server: selected.name || selected.id })}
         title={t(pinned ? 'hostAgents.workspace.unpinServer' : 'hostAgents.workspace.pinServer', { server: selected.name || selected.id })}
         onClick={() => void togglePin(selected.id)}>
         <Pin aria-hidden='true' className={pinned ? 'fill-current text-primary' : undefined} />
-      </Button>
+      </Button> : null}
     </div>
   ) : undefined;
   return (
@@ -95,7 +96,7 @@ export function AgentWorkspace({ page, children }: {
           <PinnedServers servers={servers} ids={pins} selectedId={selected.id} onSelect={selectServer} />
           <div key={selected.id} className='min-w-0'>{children(selected)}</div>
         </div>
-      ) : <p className='text-sm text-muted-foreground'>{t('hostAgents.workspace.noBound')}</p>}
+      ) : <p className='text-sm text-muted-foreground'>{t(requested && servers.length ? 'agentTelemetry.serverUnavailable' : 'hostAgents.workspace.noBound')}</p>}
     </PageContainer>
   );
 }

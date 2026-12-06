@@ -39,3 +39,39 @@ describeMigration('202612060002_create_agent_checks', {
     expect(await connection.repository('infraHostMonitorPolicies').findOne({ filter: { serverId } })).toMatchObject(existingPolicy);
   },
 });
+
+describeMigration('202612060013_create_agent_check_buckets', {
+  sources,
+  async up({ connection, expectCollection }) {
+    await expectCollection('infraAgentCheckBuckets').toHaveIndex(['assignmentId', 'bindingId', 'revision', 'bucketSeconds', 'at'], { unique: true });
+    await expectCollection('infraAgentCheckBuckets').toHaveIndex(['bucketSeconds', 'at']);
+    await expectCollection('infraAgentCheckBuckets').toHaveIndex(['endsAt']);
+    expect(await connection.query.selectFrom('infraAgentCheckBuckets').exists()).toBe(false);
+  },
+  async down({ expectCollection }) {
+    await expectCollection('infraAgentCheckBuckets').not.toExist();
+  },
+});
+
+describeMigration('202612060014_agent_check_retirement', {
+  sources,
+  async before({ connection }) {
+    await connection.query.insertInto('infraServers').values({ id: serverId, name: 'Existing server', updatedAt: new Date('2026-01-01T00:00:00Z') }).execute();
+    await connection.repository('infraHostMonitorPolicies').createOne({ values: existingPolicy });
+    await connection.repository('infraAgentChecks').createOne({ values: { id: checkId, label: 'Process', target: { kind: 'process', name: 'nginx' },
+      intervalSeconds: 60, timeoutSeconds: 4, enabled: true, revision: 1 } });
+    await connection.query.insertInto('infraAgentCheckAssignments').values({ id: assignmentId, checkId, serverId, revision: 1, slot: 0 }).execute();
+  },
+  async up({ connection, expectCollection }) {
+    await expectCollection('infraAgentCheckAssignments').toHaveField('notify', { type: 'boolean', nullable: false });
+    await expectCollection('infraAgentCheckAssignments').toHaveIndex(['latestId']);
+    await expectCollection('infraAgentCheckResults').toHaveIndex(['receivedAt']);
+    const assignment = await connection.repository('infraAgentCheckAssignments').findOne({ filter: { id: assignmentId } });
+    expect(assignment).toMatchObject({ notify: false, retiredLegacyKey: null, retiredLegacyAt: null });
+    expect(await connection.repository('infraHostMonitorPolicies').findOne({ filter: { serverId } })).toMatchObject(existingPolicy);
+  },
+  async down({ connection }) {
+    expect(await connection.query.selectFrom('infraAgentCheckAssignments').where('id', '=', assignmentId).exists()).toBe(true);
+    expect(await connection.repository('infraHostMonitorPolicies').findOne({ filter: { serverId } })).toMatchObject(existingPolicy);
+  },
+});

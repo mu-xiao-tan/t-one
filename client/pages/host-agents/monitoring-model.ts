@@ -2,7 +2,8 @@ import { ApiClientError } from '@nocobase/app-client';
 import { useListData } from '#hooks/use-list-data';
 import { hostAgentPath, useAgentRefresh, type WithData } from './model.js';
 
-export type MonitoringDays = 1 | 7 | 30;
+export const monitoringRanges = [1, 7, 30, 365] as const;
+export type MonitoringDays = (typeof monitoringRanges)[number];
 
 export const monitoringMetrics = {
   cpu: 'hostAgents.resources.cpu',
@@ -17,6 +18,7 @@ export type MonitoringMetric = (typeof monitoringMetricKeys)[number];
 export interface MonitoringPolicy {
   readonly revision: number;
   readonly processNames: readonly string[];
+  readonly trackedResources?: readonly string[];
   readonly probeUrls: readonly string[];
   readonly thresholds: Readonly<Record<MonitoringMetric, number | null>>;
   readonly notify: boolean;
@@ -122,10 +124,11 @@ export interface MonitoringData {
   readonly events: readonly MonitoringEvent[];
 }
 
-export function useMonitoring(serverId: string, days: MonitoringDays = 1, telemetry?: string) {
+export function useMonitoring(serverId: string, days: MonitoringDays = 1, telemetry?: string, active = true) {
   const scope = `${hostAgentPath(serverId)}/monitoring`;
   const path = `${scope}?days=${days}${telemetry ? `&telemetry=${encodeURIComponent(telemetry)}` : ''}`;
   const read = useListData<WithData<MonitoringData>>(path, {
+    active,
     scopes: [scope],
     merge: (current, change) => {
       const result = change.results?.[`${scope}/policy`] as WithData<MonitoringPolicy> | undefined;
@@ -135,6 +138,6 @@ export function useMonitoring(serverId: string, days: MonitoringDays = 1, teleme
     },
   });
   const denied = read.error instanceof ApiClientError && [401, 403, 404].includes(read.error.status);
-  useAgentRefresh(!denied, read.reload, 30_000);
+  useAgentRefresh(active && !denied, read.reload, 30_000);
   return { ...read, path, data: read.data?.data };
 }

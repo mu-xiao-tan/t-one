@@ -14,22 +14,31 @@ export const maxCheckAgents = 50;
 export const checkPageSize = 20;
 
 export type CheckTarget =
-  | { kind: 'http'; scheme: 'http' | 'https'; host: string; port: number; path: string; statusMin: number; statusMax: number }
+  | { kind: 'http'; scheme: 'http' | 'https'; host: string; port: number; path: string; statusMin: number; statusMax: number; legacyAuthority?: string }
   | { kind: 'tcp'; host: string; port: number }
-  | { kind: 'process'; name: string };
+  | { kind: 'process'; name: string; match?: 'commandName' };
 export type CheckStatus = 'up' | 'down' | 'unknown' | 'partial' | 'unreported' | 'offline' | 'paused';
 export interface Observation {
   id: string; revision: number; receivedAt: string; status: 'up' | 'down' | 'unknown'; durationMs: number; httpStatus: number | null;
   outcome: 'reachable' | 'unreachable' | 'blocked' | 'present' | 'absent' | 'incomplete';
 }
 export interface Candidate { id: string; name: string | null; os: string | null }
-export interface CheckRecipient extends Candidate { status: CheckStatus; latest: Observation | null }
+export interface CheckRecipient extends Candidate {
+  status: CheckStatus; latest: Observation | null; notify: boolean; canConfigure: boolean; retiredLegacyAt: string | null;
+  retirement: { legacyKey: string; policyRevision: number } | null;
+}
+export interface CheckBucket {
+  id: string; revision: number; at: string; bucketSeconds: number; success: number; failure: number; unknown: number;
+  duration: { avg: number; min: number; max: number };
+}
 export interface Check {
   id: string; label: string; target: CheckTarget; intervalSeconds: number; timeoutSeconds: number; enabled: boolean;
   revision: number; status: CheckStatus; recipients: CheckRecipient[]; canManage: boolean;
 }
 export interface CheckValues { label: string; target: CheckTarget; intervalSeconds: number; timeoutSeconds: number; enabled: boolean; serverIds: string[] }
 export type CheckWrite = CheckValues | (CheckValues & { expectedRevision: number }) | { enabled: boolean; expectedRevision: number } | { expectedRevision: number };
+export interface RetireLegacy { expectedRevision: number; expectedPolicyRevision: number; legacyKey: string }
+export interface CheckNotification { expectedRevision: number; notify: boolean }
 export interface LegacyCheck { label: string; target: CheckTarget }
 export type WithData<T> = { data: T };
 export type CheckList<T> = { data: T[]; meta: { total: number; page: number; pageSize: number } };
@@ -60,17 +69,20 @@ export function targetLabel(target: CheckTarget) {
 }
 
 export function useCheckMutation(id: string | undefined, method: 'POST' | 'PATCH' | 'DELETE', purpose: 'edit' | 'toggle' | 'delete') {
+  return useCheckWrite<CheckWrite>(id ? checkPath(id) : checkApi, method, purpose);
+}
+
+export function useCheckWrite<T extends CheckWrite | RetireLegacy | CheckNotification>(path: string, method: 'POST' | 'PATCH' | 'DELETE', purpose: string) {
   const api = useApiClient();
   const { runtime } = useClientApplication();
   const { session } = useAuthentication();
-  const path = id ? checkPath(id) : checkApi;
   const submission = useSubmission({ scope: `${runtime.basename}:${session?.user.id}:${path}:${purpose}` });
   const [error, setError] = useState<unknown>();
-  const [attempt, setAttempt] = useState<CheckWrite>();
+  const [attempt, setAttempt] = useState<T>();
   const busyRef = useRef(false);
   const beforeClose = () => !busyRef.current;
   useNavigationGuard(beforeClose);
-  async function save(snapshot: CheckWrite) {
+  async function save(snapshot: T) {
     if (busyRef.current || !session) return false;
     busyRef.current = true;
     setError(undefined);
@@ -78,15 +90,17 @@ export function useCheckMutation(id: string | undefined, method: 'POST' | 'PATCH
       const result = await submission.run(snapshot, async (key, signal, input) => {
         setAttempt(input);
         const remove = method === 'DELETE' && 'expectedRevision' in input;
-        await api.request<unknown, CheckWrite>({ path: remove ? `${path}?expectedRevision=${input.expectedRevision}` : path,
+        await api.request<unknown, T>({ path: remove ? `${path}?expectedRevision=${input.expectedRevision}` : path,
           method, ...(!remove && { json: input }), signal, headers: { 'Idempotency-Key': key } });
         return true;
       });
-      if (result) announceDataChange({ scopes: [checkApi] });
+      if (result) announceDataChange({ scopes: purpose === 'retireLegacy' ? [checkApi, 'hostAgents'] : [checkApi] });
       return Boolean(result);
     } catch (failure) {
       setError(failure);
-      if (failure instanceof ApiClientError && failure.reason === 'AGENT_CHECK_CHANGED') announceDataChange({ scopes: [checkApi] });
+      if (failure instanceof ApiClientError && ['AGENT_CHECK_CHANGED', 'AGENT_CHECK_LEGACY_CHANGED', 'AGENT_CHECK_LEGACY_UNVERIFIED'].includes(failure.reason ?? '')) {
+        announceDataChange({ scopes: [checkApi] });
+      }
       return false;
     } finally {
       busyRef.current = false;
@@ -101,6 +115,7 @@ export function checkError(error: unknown, pending: boolean) {
     if (error.reason === 'OPERATION_EXPIRED') return 'inventory.errors.expired';
     if (error.reason === 'AGENT_CHECK_LIMIT') return 'agentChecks.limit';
     if (error.reason === 'AGENT_CHECK_BINDING_REQUIRED') return 'agentChecks.bindingRequired';
+    if (error.reason === 'AGENT_CHECK_LEGACY_UNVERIFIED') return 'agentChecks.retirement.unverified';
     if (error.status === 409) return 'agentChecks.conflict';
     if (error.status === 400) return 'agentChecks.invalid';
     if (error.status === 401) return 'listFeedback.unauthenticated';

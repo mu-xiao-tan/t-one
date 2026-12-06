@@ -12,11 +12,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '#
 import { AccessFeedback, OverlayCancel, ReadFeedback } from '../inventory/feedback.js';
 import type { useInventoryAccess } from '../inventory/model.js';
 import { chartLimit, type AgentChart, type useAgentCharts } from './chart-preferences.js';
-import { monitoringMetricKeys, monitoringMetrics, type MonitoringDays, type MonitoringMetric } from './monitoring-model.js';
+import { monitoringMetricKeys, monitoringMetrics, monitoringRanges, useMonitoring, type MonitoringDays } from './monitoring-model.js';
 import type { BoundServer, useBoundServers } from './bound-servers.js';
+import { isTelemetryKey, monitoringRangeLabel, telemetrySourceLabel, telemetrySources } from './telemetry-sources.js';
 import { BoundServerSelect } from './workspace.js';
-
-const ranges = [1, 7, 30] as const;
 
 export default function AgentChartEditor() {
   const { t } = useTranslation();
@@ -55,12 +54,21 @@ function ChartForm({ title, chart, servers, change }: {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const savingRef = useRef(false);
-  const eligible = servers.some(({ id }) => id === values.serverId);
-  const metrics = monitoringMetricKeys.map((value) => ({ value, label: t(monitoringMetrics[value]) }));
-  const days = ranges.map((value) => ({ value, label: t('hostAgents.monitoring.days', { count: value }) }));
+  const server = servers.find(({ id }) => id === values.serverId);
+  const catalog = useMonitoring(values.serverId, values.days, 'catalog', Boolean(server));
+  const windows = server?.os === 'windows';
+  const sources = telemetrySources(catalog.data?.telemetryHistory?.choices ?? [], catalog.data?.live?.telemetry, windows);
+  const metrics = [
+    ...monitoringMetricKeys.map((value) => ({ value, label: t(windows && value === 'cpu' ? 'agentTelemetry.windowsCpu' : monitoringMetrics[value]) })),
+    ...sources.map((source) => ({ value: source.key, label: telemetrySourceLabel(t, source) })),
+  ];
+  if (isTelemetryKey(values.metric) && !metrics.some(({ value }) => value === values.metric)) {
+    metrics.push({ value: values.metric, label: t('agentTelemetry.sourceUnavailable', { metric: telemetrySourceLabel(t, { key: values.metric }) }) });
+  }
+  const days = monitoringRanges.map((value) => ({ value, label: monitoringRangeLabel(t, value) }));
 
   async function save(close: () => Promise<void>) {
-    if (savingRef.current || !eligible) return;
+    if (savingRef.current || !server) return;
     savingRef.current = true;
     setBusy(true);
     setFailed(false);
@@ -83,24 +91,27 @@ function ChartForm({ title, chart, servers, change }: {
   return (
     <RouteDialog title={title} className='sm:max-w-md' beforeClose={() => !savingRef.current} footer={<>
       <OverlayCancel disabled={busy} />
-      <PendingButton type='submit' form={formId} busy={busy} disabled={!eligible}>{t('settings.save')}</PendingButton>
+      <PendingButton type='submit' form={formId} busy={busy} disabled={!server}>{t('settings.save')}</PendingButton>
     </>}>
       <ChartFeedbackForm id={formId} values={() => values} savedValues={saved} submitting={busy} save={save} failed={failed}>
       <fieldset disabled={busy} className='space-y-4'>
-        <BoundServerSelect servers={servers} value={eligible ? values.serverId : null} onValueChange={(serverId) => setValues({ ...values, serverId })} />
-        <div className='flex flex-col gap-2'>
-          <FieldLabel htmlFor={metricId}>{t('hostAgents.workspace.metric')}</FieldLabel>
-          <Select<MonitoringMetric> items={metrics} value={values.metric} onValueChange={(metric) => { if (metric !== null) setValues({ ...values, metric }); }}>
-            <SelectTrigger id={metricId} className='w-full'><SelectValue /></SelectTrigger>
-            <SelectContent>{metrics.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
-          </Select>
-        </div>
+        <BoundServerSelect servers={servers} value={server?.id ?? null} onValueChange={(serverId) => {
+          if (values.serverId !== serverId) setValues({ ...values, serverId, metric: isTelemetryKey(values.metric) ? 'cpu' : values.metric });
+        }} />
         <div className='flex flex-col gap-2'>
           <FieldLabel htmlFor={rangeId}>{t('hostAgents.monitoring.range')}</FieldLabel>
           <Select<MonitoringDays> items={days} value={values.days} onValueChange={(range) => { if (range !== null) setValues({ ...values, days: range }); }}>
             <SelectTrigger id={rangeId} className='w-full'><SelectValue /></SelectTrigger>
             <SelectContent>{days.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
           </Select>
+        </div>
+        <div className='flex flex-col gap-2'>
+          <FieldLabel htmlFor={metricId}>{t('hostAgents.workspace.metric')}</FieldLabel>
+          <Select<AgentChart['metric']> items={metrics} value={values.metric} onValueChange={(metric) => { if (metric !== null) setValues({ ...values, metric }); }}>
+            <SelectTrigger id={metricId} className='w-full'><SelectValue /></SelectTrigger>
+            <SelectContent>{metrics.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+          </Select>
+          {server && (catalog.error || !catalog.data) ? <ReadFeedback error={catalog.error} retry={catalog.reload} identity={catalog.path} /> : null}
         </div>
       </fieldset>
       </ChartFeedbackForm>

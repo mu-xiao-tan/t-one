@@ -70,6 +70,15 @@ for (const width of [375, 400]) {
     await expect(maintenance.getByText('Success', { exact: true })).toBeVisible();
     expect(await server.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
 
+    await server.getByRole('tab', { name: 'Agent connection' }).click();
+    const agent = server.getByRole('tabpanel', { name: 'Agent connection' });
+    await expect(agent.getByText('Update inventory from Agent')).toBeVisible();
+    await expect(agent.getByRole('link', { name: 'View monitoring' })).toHaveAttribute('href', new URL(url(`agents/monitoring?server=${serverId}`)).pathname + `?server=${serverId}`);
+    await agent.getByRole('link', { name: 'View monitoring' }).click();
+    await expect(page).toHaveURL(url(`agents/monitoring?server=${serverId}`));
+    await expect(page.getByRole('heading', { name: 'Host monitoring', level: 1 })).toBeVisible();
+    await expect(page.getByText(/No accessible servers have an Agent binding|This server has no accessible Agent binding/u)).toBeVisible();
+
     await page.goto(url(`dockers?serverId=${serverId}`));
     await page.getByRole('button', { name: 'More actions', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Export', exact: true }).click();

@@ -2,8 +2,10 @@ import type { DatabaseConnection } from '@nocobase/db';
 import type { CheckView } from '../routes/agent-checks-schemas.js';
 import type { CheckAccess } from './agent-checks-access.js';
 import { assignments, checks, missingCheck, results, type Assignment, type Check } from './agent-checks.js';
+import { canRetireLegacy, equivalentLegacyTargets } from './agent-checks-legacy.js';
 import { resultFields, resultView, type StoredResult } from './agent-checks-results.js';
 import { bindingCollection } from './host-agent-lifecycles.js';
+import { monitoringPolicyFor } from './host-agent-monitoring.js';
 import { summarize, targetCollection, type Binding } from './host-agent-state.js';
 
 type Recipient = CheckView['recipients'][number];
@@ -27,6 +29,9 @@ async function views(tx: DatabaseConnection, definitions: readonly Check[], scop
     resultIds.length ? tx.query.selectFrom(results).select(resultFields).where('id', 'in', resultIds).execute<StoredResult>() : [],
     scope.configurableIds(tx, serverIds),
   ]);
+  const includeRetirement = visibleServers === undefined;
+  const policies = includeRetirement ? new Map(await Promise.all(serverIds.filter((id) => configurable.has(id)).map(async (id) =>
+    [id, await monitoringPolicyFor(tx, id)] as const))) : undefined;
   const byServer = new Map(bindings.map((row) => [row.serverId, row]));
   const byResult = new Map(observations.map((row) => [row.id, row]));
   const byCheck = new Map<string, Assignment[]>();
@@ -39,16 +44,23 @@ async function views(tx: DatabaseConnection, definitions: readonly Check[], scop
   return definitions.flatMap(({ id, label, target, intervalSeconds, timeoutSeconds, enabled, revision }) => {
     const assigned = byCheck.get(id) ?? [];
     const recipients: Recipient[] = [];
-    for (const { serverId, latestId } of assigned) {
+    for (const { serverId, latestId, notify, retiredLegacyAt } of assigned) {
       if (!names.has(serverId)) continue;
       const binding = byServer.get(serverId);
       const sample = latestId ? byResult.get(latestId) : undefined;
       const latest = sample?.bindingId === binding?.bindingId && sample?.revision === revision ? sample : undefined;
       const state = summarize(binding, now).state;
+      const effectiveInterval = latest && !latest.fastChecks ? Math.max(30, intervalSeconds) : intervalSeconds;
       const status = !enabled ? 'paused' : state !== 'online' && state !== 'pending' ? 'offline'
-        : !latest || now - Number(latest.receivedAt) >= (intervalSeconds * 2 + timeoutSeconds) * 1000 ? 'unreported' : latest.status;
+        : !latest || now - Number(latest.receivedAt) >= (effectiveInterval * 2 + timeoutSeconds) * 1000 ? 'unreported' : latest.status;
+      const policy = policies?.get(serverId);
+      const legacy = policy && state === 'online' && canRetireLegacy({ enabled, intervalSeconds, timeoutSeconds }, latest, now)
+        ? equivalentLegacyTargets(policy, { target, timeoutSeconds })[0] : undefined;
       recipients.push({ id: serverId, name: names.get(serverId) ?? null, os: binding?.status === 'active' ? binding.os : null,
-        status, latest: latest ? resultView(latest) : null });
+        status, latest: latest ? resultView(latest) : null, canConfigure: configurable.has(serverId), notify: Boolean(notify),
+        retirement: policy && legacy ? { legacyKey: legacy.key, policyRevision: policy.revision } : null,
+        retiredLegacyAt: retiredLegacyAt == null ? null : new Date(Number(retiredLegacyAt)).toISOString(),
+      });
     }
     if (!recipients.length) return [];
     const first = recipients[0].status;
