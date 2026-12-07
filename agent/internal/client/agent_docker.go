@@ -17,6 +17,7 @@ type DockerContainer struct {
 	SourceID        string  `json:"sourceId"`
 	InstalledDigest *string `json:"installedDigest"`
 	RemoteDigest    *string `json:"remoteDigest"`
+	CandidateImage  *string `json:"candidateImage,omitempty"`
 	Eligibility     string  `json:"eligibility"`
 }
 
@@ -41,13 +42,15 @@ type DockerResult struct {
 	Reason *string `json:"reason"`
 }
 
-func (t *Transport) SyncDocker(ctx context.Context, server, credential string, snapshot *DockerSnapshot) (*DockerJob, error) {
-	data, err := postWithStatus[struct {
-		Job *DockerJob `json:"job"`
-	}](ctx, t, server, "dockerSync", credential, struct {
+type DockerSyncResponse struct {
+	Job            *DockerJob `json:"job"`
+	CandidateImage bool       `json:"candidateImage"`
+}
+
+func (t *Transport) SyncDocker(ctx context.Context, server, credential string, snapshot *DockerSnapshot) (DockerSyncResponse, error) {
+	return postWithStatus[DockerSyncResponse](ctx, t, server, "dockerSync", credential, struct {
 		Snapshot *DockerSnapshot `json:"snapshot,omitempty"`
 	}{snapshot}, false)
-	return data.Job, err
 }
 
 func (t *Transport) ReportDocker(ctx context.Context, server, credential string, result DockerResult) error {

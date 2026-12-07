@@ -11,7 +11,7 @@ type dockerLocalClient struct{}
 
 func newDockerLocalClient() dockerLocalClient { return dockerLocalClient{} }
 func (dockerLocalClient) close()              {}
-func (dockerLocalClient) snapshot(context.Context) client.DockerSnapshot {
+func (dockerLocalClient) snapshot(context.Context, bool) client.DockerSnapshot {
 	return client.DockerSnapshot{Availability: "unsupported", Containers: []client.DockerContainer{}}
 }
 func (dockerLocalClient) update(context.Context, client.DockerJob) *client.DockerResult { return nil }

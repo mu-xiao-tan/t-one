@@ -15,6 +15,8 @@ import { AccessFeedback, ReadFeedback } from '../inventory/feedback.js';
 import { useInventoryAccess } from '../inventory/model.js';
 import { DockerContainerCard } from './container.js';
 import { DockerHistory } from './history.js';
+import { DockerBatchConfirmDialog } from './mutations.js';
+import { DockerProjectTrend } from './trend.js';
 
 export default function AgentDockerPage() {
   const { t } = useTranslation();
@@ -45,15 +47,21 @@ function ServerDocker({ serverId }: { readonly serverId: string }) {
   const read = useListData<WithData<DockerInventoryView>>(path, { identity, keepPreviousData: true, scopes: [path] });
   useAgentRefresh(!read.error, read.reload, 30_000);
   const data = read.error ? undefined : read.data?.data;
+  const candidates = data?.availability === 'available' && data.canUpdate && !data.stale
+    ? data.containers.filter((row) => row.eligibility === 'eligible' && row.remoteDigest !== null) : [];
   return (
     <div className='space-y-6'>
       <section aria-label={t('agentDocker.inventory')} className='space-y-3'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <h2 className='text-base font-semibold'>{t('agentDocker.inventory')}</h2>
-          <Button type='button' size='sm' variant='outline' onClick={read.reload} disabled={read.loading}>{t('agentDocker.refresh')}</Button>
+          <div className='flex flex-wrap items-center gap-2'>
+            {data?.canUpdate ? <DockerBatchConfirmDialog path={path} rows={candidates} /> : null}
+            <Button type='button' size='sm' variant='outline' onClick={read.reload} disabled={read.loading}>{t('agentDocker.refresh')}</Button>
+          </div>
         </div>
         {data ? <DockerInventory data={data} path={path} /> : <ReadFeedback identity={path} error={read.error} retry={read.reload} />}
       </section>
+      {data ? <DockerProjectTrend path={path} rows={data.containers} historicalProjects={data.historicalProjects} /> : null}
       <DockerHistory path={`${path}/executions`} />
     </div>
   );

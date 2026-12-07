@@ -33,7 +33,18 @@ type dockerManifest struct {
 	} `json:"manifests"`
 }
 
-type dockerCandidate struct{ Digest, ImageID string }
+const dockerRegistryInterval = 15 * time.Minute
+
+type dockerCandidate struct{ Digest, ImageID, Reference string }
+
+type dockerRegistryKey struct{ imageID, os, architecture, targetImage string }
+
+type dockerRegistryCheck struct {
+	key       dockerRegistryKey
+	next      time.Time
+	checking  bool
+	candidate *dockerCandidate
+}
 
 func dockerTargetKey(target dockerTargetConfig) string {
 	// 更换本机部署路径或镜像授权后，旧看板策略和任务不适用。
@@ -131,7 +142,8 @@ func installedDockerDigest(image dockerImageState, repository, preferred string)
 func (h *dockerHelper) remoteCandidate(ctx context.Context, image, arch string) (dockerCandidate, error) {
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
-	raw, err := h.runner.run(ctx, "", "", "buildx", "imagetools", "inspect", "--raw", taggedImage(image))
+	ref := taggedImage(image)
+	raw, err := h.runner.run(ctx, "", "", "buildx", "imagetools", "inspect", "--raw", ref)
 	if err != nil {
 		return dockerCandidate{}, err
 	}
@@ -169,7 +181,37 @@ func (h *dockerHelper) remoteCandidate(ctx context.Context, image, arch string) 
 	if !dockerDigest.MatchString(descriptor.Config.Digest) {
 		return dockerCandidate{}, errors.New("注册表未返回可验证的镜像配置摘要")
 	}
-	return dockerCandidate{digest, descriptor.Config.Digest}, nil
+	return dockerCandidate{Digest: digest, ImageID: descriptor.Config.Digest, Reference: ref}, nil
+}
+
+func (h *dockerHelper) scheduledCandidate(index int, image dockerImageState, targetImage string) *dockerCandidate {
+	key := dockerRegistryKey{image.ID, image.OS, image.Architecture, targetImage}
+	h.registryMu.Lock()
+	defer h.registryMu.Unlock()
+	check := &h.registry[index]
+	if h.registryCtx.Err() != nil {
+		return nil
+	}
+	now := time.Now()
+	if check.checking || now.Before(check.next) {
+		if check.key == key {
+			return check.candidate
+		}
+		return nil
+	}
+	// 每个本机配置项只保留一次检查；镜像变化不能借用旧结果，也不能跳过间隔。
+	*check = dockerRegistryCheck{key: key, checking: true, next: now.Add(dockerRegistryInterval)}
+	go func() {
+		// 仓库超时不阻塞容器状态快照；助手退出时取消尚未完成的检查。
+		candidate, err := h.remoteCandidate(h.registryCtx, key.targetImage, key.architecture)
+		h.registryMu.Lock()
+		defer h.registryMu.Unlock()
+		if err == nil {
+			check.candidate = &candidate
+		}
+		check.checking = false
+	}()
+	return nil
 }
 
 func (h *dockerHelper) serviceIDs(ctx context.Context, target dockerTargetConfig) ([]string, error) {
@@ -178,7 +220,7 @@ func (h *dockerHelper) serviceIDs(ctx context.Context, target dockerTargetConfig
 	return strings.Fields(string(data)), err
 }
 
-func (h *dockerHelper) snapshot(ctx context.Context) client.DockerSnapshot {
+func (h *dockerHelper) snapshot(ctx context.Context, candidateImage bool) client.DockerSnapshot {
 	result := client.DockerSnapshot{Availability: "unavailable", Containers: make([]client.DockerContainer, 0, dockerMaxRows)}
 	if _, err := h.runner.run(ctx, "", "", "version", "--format", "{{.Server.Version}}"); err != nil {
 		return result
@@ -192,13 +234,13 @@ func (h *dockerHelper) snapshot(ctx context.Context) client.DockerSnapshot {
 	}
 	result.Availability = "available"
 	ids := strings.Fields(string(raw))
-	configured := make(map[string]dockerTargetConfig, len(h.cfg.Targets))
+	configured := make(map[string]int, len(h.cfg.Targets))
 	ordered := make([]string, 0, dockerMaxRows)
-	for _, target := range h.cfg.Targets {
+	for i, target := range h.cfg.Targets {
 		matches, err := h.serviceIDs(ctx, target)
 		if err == nil && len(matches) == 1 && dockerHex.MatchString(matches[0]) {
 			ordered = append(ordered, matches[0])
-			configured[matches[0]] = target
+			configured[matches[0]] = i
 		}
 	}
 	for _, id := range ids {
@@ -210,6 +252,7 @@ func (h *dockerHelper) snapshot(ctx context.Context) client.DockerSnapshot {
 		}
 	}
 	result.Truncated = len(ids) > len(ordered)
+	var states [dockerMaxRows]dockerContainerState
 	for _, id := range ordered {
 		state, err := h.inspectContainer(ctx, id)
 		name := strings.TrimPrefix(state.Name, "/")
@@ -236,58 +279,73 @@ func (h *dockerHelper) snapshot(ctx context.Context) client.DockerSnapshot {
 				}
 			}
 		}
-		if target, ok := configured[id]; ok {
+		if index, ok := configured[id]; ok {
+			target := h.cfg.Targets[index]
 			row.Target = dockerTargetKey(target)
+			states[len(result.Containers)] = state
+		}
+		result.Containers = append(result.Containers, row)
+	}
+	// 先完成状态盘点；慢速 Compose 校验不得挤掉后续容器的监控数据。
+	for i := range result.Containers {
+		if ctx.Err() != nil {
+			break
+		}
+		row := &result.Containers[i]
+		if index, ok := configured[row.ContainerID]; ok {
+			target := h.cfg.Targets[index]
+			state := states[i]
 			if state.Project == target.Project && state.Service == target.Service {
-				// 为后续允许项目留出探测时间；慢仓库只使该项目摘要暂不可用。
-				probe, stop := context.WithTimeout(ctx, 3*time.Second)
-				h.enrich(probe, &row, state, target)
+				probe, stop := context.WithTimeout(ctx, 5*time.Second)
+				h.enrich(probe, row, state, index, candidateImage)
 				stop()
 			}
 		}
-		result.Containers = append(result.Containers, row)
 	}
 	return result
 }
 
-func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, state dockerContainerState, target dockerTargetConfig) {
-	image, err := h.inspectImage(ctx, state.ImageID)
-	if err != nil || image.OS != "linux" || image.Architecture != runtime.GOARCH {
+func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, state dockerContainerState, index int, candidateImage bool) {
+	target := h.cfg.Targets[index]
+	image, err := h.inspectImage(ctx, row.SourceID)
+	if err != nil || image.ID != row.SourceID || image.OS != "linux" || image.Architecture != runtime.GOARCH {
 		row.Eligibility = "unsupportedService"
 		return
 	}
 	repository := imageRepository(target.Image)
-	if imageRepository(state.Image) != repository {
+	if imageRepository(row.Image) != repository {
 		row.Eligibility = "unsupportedService"
 		return
 	}
-	installed := installedDockerDigest(image, repository, "")
+	candidate := h.scheduledCandidate(index, image, target.Image)
+	preferred := ""
+	if candidate != nil {
+		preferred = candidate.Digest
+		row.RemoteDigest = &candidate.Digest
+		if candidateImage {
+			row.CandidateImage = &candidate.Reference
+		}
+	}
+	installed := installedDockerDigest(image, repository, preferred)
 	if installed != "" {
 		row.InstalledDigest = &installed
 	}
-	candidate, err := h.remoteCandidate(ctx, target.Image, image.Architecture)
-	if err != nil {
-		row.Eligibility = "digestUnavailable"
-		return
-	}
-	row.RemoteDigest = &candidate.Digest
-	if installed := installedDockerDigest(image, repository, candidate.Digest); installed != "" {
-		row.InstalledDigest = &installed
-	}
 	switch {
-	case !target.AllowUpdate:
+	case !target.AllowUpdate || h.cfg.Mode != "rootless" || h.observeOnly:
 		row.Eligibility = "unmanaged"
-	case state.State != "running":
+	case row.Status != "running":
 		row.Eligibility = "notRunning"
-	case state.Health == "none":
+	case row.Health == "none":
 		row.Eligibility = "noHealthcheck"
-	case state.Health != "healthy":
+	case row.Health != "healthy":
 		row.Eligibility = "unhealthy"
+	case candidate == nil:
+		row.Eligibility = "digestUnavailable"
 	case !h.validCompose(ctx, target, state):
 		row.Eligibility = "unsupportedService"
-	case installed == "" && candidate.ImageID != state.ImageID:
+	case installed == "" && candidate.ImageID != row.SourceID:
 		row.Eligibility = "unsupportedService"
-	case candidate.ImageID == state.ImageID:
+	case candidate.ImageID == row.SourceID:
 		row.Eligibility = "upToDate"
 	default:
 		row.Eligibility = "eligible"

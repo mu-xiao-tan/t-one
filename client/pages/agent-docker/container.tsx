@@ -27,6 +27,7 @@ export function DockerContainerCard({ row, path, canUpdate, stale }: {
           <dl className='space-y-2 text-sm'>
             <DockerDatum label={t('agentDocker.image')} value={row.image} />
             <DockerDatum label={t('agentDocker.currentImage')} value={row.installedDigest ?? row.sourceId} />
+            {row.candidateImage ? <DockerDatum label={t('agentDocker.candidateImage')} value={row.candidateImage} /> : null}
             <DockerDatum label={t('agentDocker.remoteDigest')} value={row.remoteDigest ?? t('inventory.emptyValue')} />
           </dl>
           <p className='text-sm text-muted-foreground'>{t(`agentDocker.eligibility.${row.eligibility}`)}</p>
