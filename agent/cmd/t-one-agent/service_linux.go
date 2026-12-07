@@ -110,9 +110,9 @@ func (app application) install(ctx context.Context) error {
 	if err := app.installExecutable(); err != nil {
 		return err
 	}
-	observeDocker, err := app.installDockerObservation(ctx)
+	observeDocker, reloadDockerHelper, err := app.installDockerObservation(ctx)
 	if err != nil {
-		return fmt.Errorf("安装 Docker 观察入口：%w", err)
+		return fmt.Errorf("安装 Docker 助手：%w", err)
 	}
 	for _, name := range []string{daemonUnit, updateUnit, timerUnit} {
 		if err := writeUnit(filepath.Join(app.paths.units, name), app.unit(name)); err != nil {
@@ -129,6 +129,11 @@ func (app application) install(ctx context.Context) error {
 	}
 	if _, err := command(ctx, "systemctl", "enable", "--now", daemonUnit, timerUnit); err != nil {
 		return err
+	}
+	if reloadDockerHelper {
+		if _, err := command(ctx, "systemctl", "try-restart", dockerServiceUnit); err != nil {
+			return err
+		}
 	}
 	if _, err := command(ctx, "systemctl", "is-enabled", daemonUnit, timerUnit); err != nil {
 		return err

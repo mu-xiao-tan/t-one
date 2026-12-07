@@ -254,9 +254,9 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 
 仅 Linux。系统级 Docker 已安装（`/usr/bin/docker`、`docker` 组及标准 `/var/run/docker.sock`）时，标准登录和 `service install` 会自动安装只读观察入口；不需要 Nginx、Python、额外脚本或手工建号。Docker 尚未启动时，入口可以先安装，Engine 可用后自动采集。缺少受支持的 Docker 时，Agent 正常安装并上报主机状态；Windows 显示不支持。单次最多 16 个容器，观察不会拉取镜像。
 
-- 安装器管理的助手通过 systemd 动态账号访问 Docker；该账号的 Docker 组权限仅授给助手进程。主 Agent 不直接访问 Docker socket，只从本机助手读取固定快照；助手不接受换版或命令执行请求。观察入口随主 Agent 启停、重启和卸载。
+- 安装器管理的助手通过 systemd 动态账号访问 Docker；该账号的 Docker 组权限仅授给助手进程。主 Agent 不直接访问 Docker socket。默认只接受本地快照请求；明确启用系统级更新时，仅增加名单中服务的固定换版操作。观察入口随主 Agent 启停、重启和卸载。
 - 从尚不含观察单元的旧部署签名换版后，可在主机上重新执行标准 `sudo /opt/t-one-agent/current/t-one-agent service install` 补齐单元，不重新绑定。已安装的观察单元随 `current` 使用签名换版后的程序。在 Agent 安装后才安装 Docker 的主机，也通过同一个 `service install` 补齐入口。
-- 检测到管理员已有助手配置或单元时不覆盖、不接管。下面的 Rootless 流程只用于明确授权换版的 Compose 服务，不是普通 Docker 观察的安装步骤。优先报告本机允许名单中的容器，只对该名单的镜像查询注册表摘要。
+- 检测到管理员已有助手单元时不覆盖、不接管。系统级 Docker 更新按 [P15](#系统级-docker-受控更新p15) 配置；下文是 Rootless 的独立配置流程。优先报告本机允许名单中的容器，只对该名单的镜像查询注册表摘要。
 
 1. 在目标主机为助手准备独立非 root 账号、该账号自己的 Rootless Docker、`/usr/bin/docker`、Compose v2.39 或更新版及 Buildx。注册表凭据只保留在助手账号的 `~/.docker`。主 Agent 不加入 Docker 组、不挂载 Docker socket。
 2. 由管理员创建 `/etc/t-one-agent-docker/config.json`。配置、Compose 文件及其父目录由 root 拥有，不能是符号链接或允许组／其他用户写入；助手对这些文件只需读取权限。示例中镜像、路径、项目、服务和 UID 必须替换为实际值：
@@ -340,6 +340,30 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 | A35 | **通过**。两个真实容器上报 `running / healthy`，看板按 Compose 项目展示趋势；桌面及 375/400 px 浏览器验证通过。独立数据库用例覆盖单容器项目、缺测、截断、分级留存和越权读取。 |
 | A36 | **通过**。测试仓库发布新标签后，看板显示对应候选引用及平台摘要；Go 测试验证慢仓库不阻塞观察，检查不拉取镜像、受 15 分钟间隔限制，执行前摘要变化会拒绝换版。 |
 | A37 | **通过**。两项候选从看板同批确认，测试容器按顺序换到已确认的摘要并恢复健康，两条记录均为成功。随后发布下一摘要，仅单项更新 `web`；`web` 健康且换到新摘要，`worker` 保持原摘要且健康。集成测试覆盖拒绝已变化的候选、重复提交、授权与批次串行。 |
+
+## 系统级 Docker 受控更新（P15）
+
+| 验收 | 预期 |
+| --- | --- |
+| **A38 · 授权隔离** | Linux 默认仍只读；主机管理员显式配置允许名单后，由标准安装配置独立助手。仅该助手访问系统 Docker；看板不传命令、配置路径或镜像仓库。非受管服务和已有 Rootless 配置不受影响。 |
+| **A39 · 看板执行** | 使用真实系统级 Docker，从「容器运行」查看候选，验证单项与整批按摘要换版；不改变未选服务。 |
+| **A40 · 安全恢复** | 不合格或变动的本机配置拒绝换版；新镜像健康验证失败时恢复旧摘要并在看板显示结果。业务主机只配置已确认的服务，不为了验收切换业务镜像。 |
+
+系统级 Docker 继续使用标准 `/var/run/docker.sock`，无需迁移到 Rootless。管理员在 `/etc/t-one-agent-docker/config.json` 配置 `mode: "rootfulManaged"`、`socket: "/var/run/docker.sock"`，在 `targets` 逐项填写上面示例的项目、服务、单个 Compose 文件、镜像标签及 `allowUpdate: true`；用标准 `sudo /opt/t-one-agent/current/t-one-agent service install` 应用配置，保留设备绑定。主 Agent 不加入 Docker 组，只有安装器管理的独立助手访问 Engine。不要把该配置给仅观察的主机。
+
+目标仍须是现有的单实例健康 Compose 服务，运行配置须匹配、旧镜像须有可验证回退摘要。系统级模式不接受外部 Compose 文件、`extends`、`env_file`、`label_file`、文件型 secret/config 和 YAML 别名。Agent 不覆盖原 Compose 文件、不重建其他服务；自动更新默认关闭。待任务结算后移除本机配置并重新执行标准安装，可恢复仅观察。
+
+### P15 隔离验收记录
+
+环境：Debian 13 amd64 虚拟机，内核 `6.12.118+deb13-cloud-amd64`、systemd 257、系统级 Docker 26.1.5、Compose 2.40.3。使用 P15 源码构建 Agent `0.1.9-rc.98`，经 HTTPS 连接隔离看板。
+
+| 验收 | 结果与证据 |
+| --- | --- |
+| A38 | **通过**。默认安装的本地助手返回 404 拒绝更新，主 Agent 账号不能访问 Engine socket；标准安装启用本机名单后，仅两个指定服务出现候选，其他容器仍只读。 |
+| A39 | **通过**。看板确认的一批两个任务均成功，实际容器换到对应镜像摘要且健康；随后单项更新 `web`，`worker` 仍使用批次摘要且健康。 |
+| A40 | **通过（隔离）**。拒绝外部 Compose 输入，候选变化拒绝执行；短时校验未完成不会取消已排队任务。用实际新镜像触发健康失败，Agent 回退 `web` 到原摘要，恢复健康并报告 `rolledBack / healthFailed`；`worker` 不变。 |
+
+Server.MuTan 接入尚未验收：该设备仍使用 `0.1.8-rc.1`，当前上报 9 个只读容器。现有环境没有可用的受信管理员 SSH 入口，未安装新版本或调整业务容器。
 
 ## 证据记录与最终放行
 
