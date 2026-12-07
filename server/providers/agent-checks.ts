@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { Application } from '@nocobase/app-server/application';
-import { isUniqueConstraintViolation, type DatabaseConnection, type RepositoryRecord } from '@nocobase/db';
+import { jobExecutorServiceToken } from '@nocobase/app-server/jobs';
+import { databaseManagerToken, isUniqueConstraintViolation, type DatabaseConnection, type RepositoryRecord } from '@nocobase/db';
+import type { ScheduleExecutor } from '@nocobase/jobs';
 import { createServiceToken, ServiceProvider, type ServiceToken } from '@nocobase/service-provider';
 import {
-  checkTarget, maxDeviceChecks,
+  maxDeviceChecks, requiresCheckProtocol2,
   type AgentCheckAssignment, type CheckCreate, type CheckDefinition, type CheckUpdate,
 } from '../routes/agent-checks-schemas.js';
-import { monitoringPolicyFor } from './host-agent-monitoring.js';
+import { compactCheckHistory } from './agent-checks-history.js';
+import { removeIndependentCheckAlertStates } from './host-agent-monitor-alerts.js';
 import { agentError, maxConfigRevision } from './host-agent-state.js';
 
 export const checks = 'infraAgentChecks';
@@ -16,6 +19,7 @@ export const results = 'infraAgentCheckResults';
 export type Check = RepositoryRecord & CheckDefinition & { id: string; revision: number };
 export type Assignment = RepositoryRecord & {
   id: string; checkId: string; serverId: string; slot: number; revision: number; latestId: string | null;
+  notify: boolean | number; retiredLegacyAt: number | string | null;
 };
 
 export const missingCheck = () => agentError('NOT_FOUND', 'AGENT_CHECK_NOT_FOUND', 'The check or assignment was not found.');
@@ -75,19 +79,25 @@ export class AgentChecks {
     const { updatedCount } = await tx.repository<Check>(checks).updateMany({ filter: { id, revision: expectedRevision }, values: { ...definition, revision } });
     if (updatedCount !== 1) throw changedCheck();
     const removed = serverIds && previous.filter((serverId) => !serverIds.includes(serverId));
-    if (removed?.length) await tx.query.deleteFrom(assignments).where('checkId', '=', id).where('serverId', 'in', removed).execute();
+    if (removed?.length) {
+      const ids = await tx.query.selectFrom(assignments).select('id').where('checkId', '=', id).where('serverId', 'in', removed).pluck<string>('id');
+      await tx.query.deleteFrom(assignments).where('checkId', '=', id).where('serverId', 'in', removed).execute();
+      await removeIndependentCheckAlertStates(tx, ids);
+    }
     await tx.query.updateTable(assignments).set({ revision }).where('checkId', '=', id).execute();
     if (serverIds) await this.addAssignments(tx, id, revision, serverIds.filter((serverId) => !previous.includes(serverId)));
     return { id, revision };
   }
 
   async remove(tx: DatabaseConnection, id: string, revision: number) {
+    const ids = await tx.query.selectFrom(assignments).select('id').where('checkId', '=', id).pluck<string>('id');
     const { deletedCount } = await tx.query.deleteFrom(checks).where('id', '=', id).where('revision', '=', revision).execute();
     if (deletedCount !== 1) throw changedCheck();
+    await removeIndependentCheckAlertStates(tx, ids);
     return { id, revision };
   }
 
-  async deviceAssignments(tx: DatabaseConnection, serverId: string): Promise<AgentCheckAssignment[]> {
+  async deviceAssignments(tx: DatabaseConnection, serverId: string, fastChecks: boolean): Promise<AgentCheckAssignment[]> {
     const rows = await tx.query.selectFrom(`${assignments} as a`).innerJoin(`${checks} as c`, 'a.checkId', 'c.id')
       .where('a.serverId', '=', serverId).where('c.enabled', '=', true).select(['a.id', 'c.id as checkId', 'a.revision']).orderBy('a.slot')
       .execute<{ id: string; checkId: string; revision: number }>();
@@ -98,30 +108,8 @@ export class AgentChecks {
     const mapped = new Map(definitions.map((row) => [row.id, row]));
     return rows.flatMap(({ id, checkId, revision }) => {
       const row = mapped.get(checkId);
-      return row?.enabled && row.revision === revision ? [{ id, revision, target: row.target, intervalSeconds: row.intervalSeconds, timeoutSeconds: row.timeoutSeconds }] : [];
-    });
-  }
-
-  async legacy(tx: DatabaseConnection, serverId: string) {
-    const { probeUrls, processNames } = await monitoringPolicyFor(tx, serverId);
-    return [
-      ...processNames.map((name) => ({ label: name, candidate: { kind: 'process', name } })),
-      ...probeUrls.map((value) => {
-        const u = new URL(value);
-        const pathStart = value.indexOf('/', 'https://'.length);
-        const sourcePath = pathStart < 0 ? '/' : value.slice(pathStart);
-        const path = encodeURI(sourcePath.replace(/\p{Surrogate}/gu, '\uFFFD')).replace(/%25([\da-f]{2})/giu, '%$1');
-        return { label: value, candidate: { kind: 'http', scheme: 'https', host: u.hostname, port: 443, path, statusMin: 200, statusMax: 299 } };
-      }),
-    ].flatMap(({ label, candidate }) => {
-      const target = checkTarget.safeParse(candidate);
-      if (!target.success) return [];
-      let title = '';
-      for (const part of label) {
-        if (title.length + part.length > 100) break;
-        title += part;
-      }
-      return [{ label: title, target: target.data }];
+      if (!row?.enabled || row.revision !== revision || !fastChecks && requiresCheckProtocol2(row.target)) return [];
+      return [{ id, revision, target: row.target, intervalSeconds: fastChecks ? row.intervalSeconds : Math.max(30, row.intervalSeconds), timeoutSeconds: row.timeoutSeconds }];
     });
   }
 }
@@ -130,8 +118,24 @@ export const agentChecksToken: ServiceToken<AgentChecks> = createServiceToken('a
 
 export default class AgentChecksProvider extends ServiceProvider<Application> {
   readonly name = 'app/agent-checks';
+  private executor?: ScheduleExecutor;
 
   override register(): void {
     this.app.container.singleton(agentChecksToken, () => new AgentChecks());
+  }
+
+  override async start(): Promise<void> {
+    const { container } = this.app;
+    const db = container.resolve(databaseManagerToken);
+    this.executor = container.resolve(jobExecutorServiceToken).getScheduleExecutor('t-one-agent-checks');
+    await this.executor.addJob({
+      name: 'compact-check-history', options: { every: 60_000 }, payload: {},
+      execute: ({ runAt }) => compactCheckHistory(db, runAt.getTime()),
+    });
+    await this.executor.setup();
+  }
+
+  override async shutdown(): Promise<void> {
+    await this.executor?.shutdown();
   }
 }

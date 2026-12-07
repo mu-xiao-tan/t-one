@@ -23,30 +23,47 @@ const processName = z.string().min(1).max(64).refine((value) => value.trim() ===
   value !== '.' && value !== '..' && !/[\\/:\p{Cc}*?]/u.test(value), 'Use one exact executable name without a path.');
 
 export const checkTarget = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('http'), scheme: z.enum(['http', 'https']), host, port, path, statusMin: statusCode, statusMax: statusCode })
+  z.strictObject({ kind: z.literal('http'), scheme: z.enum(['http', 'https']), host, port, path, statusMin: statusCode, statusMax: statusCode,
+    legacyAuthority: z.string().max(257).optional() })
+    .refine(({ scheme, host, port, legacyAuthority }) => legacyAuthority === undefined || scheme === 'https' && port === 443 &&
+      [host, `${host}:443`].includes(legacyAuthority.toLowerCase()), { path: ['legacyAuthority'], error: 'Legacy authority must match the public HTTPS destination.' })
     .refine(({ statusMin, statusMax }) => statusMin <= statusMax, { path: ['statusMax'], error: 'The expected status range is reversed.' }),
   z.strictObject({ kind: z.literal('tcp'), host, port }),
-  z.strictObject({ kind: z.literal('process'), name: processName }),
+  z.strictObject({ kind: z.literal('process'), name: processName, match: z.literal('commandName').optional() }),
 ]);
 
 const checkDefinition = z.strictObject({
   label: z.string().trim().min(1).max(100).refine((value) => !/\p{Cc}/u.test(value)),
   target: checkTarget,
-  intervalSeconds: z.number().int().min(30).max(3600),
+  intervalSeconds: z.number().int().min(10).max(3600),
   timeoutSeconds: z.number().int().min(1).max(10),
   enabled: z.boolean(),
 });
+const checkInterval = <T extends { target: CheckTarget; intervalSeconds: number }>(value: T) =>
+  value.target.kind !== 'process' || value.intervalSeconds >= 30;
+const checkIntervalError = { path: ['intervalSeconds'], error: 'Process checks require at least 30 seconds.' };
+
+export function requiresCheckProtocol2(target: CheckTarget) {
+  return target.kind === 'process' ? target.match === 'commandName' : target.kind === 'http' && target.legacyAuthority !== undefined;
+}
 const serverIds = z.array(id).min(1).max(maxCheckAgents).refine((ids) => new Set(ids).size === ids.length);
-export const checkCreate = checkDefinition.extend({ serverIds });
-export const checkUpdate = z.union([checkCreate.extend({ expectedRevision: revision }), z.strictObject({ enabled: z.boolean(), expectedRevision: revision })]);
+const createFields = checkDefinition.extend({ serverIds });
+export const checkCreate = createFields.refine(checkInterval, checkIntervalError);
+export const checkUpdate = z.union([createFields.extend({ expectedRevision: revision }).refine(checkInterval, checkIntervalError),
+  z.strictObject({ enabled: z.boolean(), expectedRevision: revision })]);
 export const checkDelete = z.strictObject({ expectedRevision: z.coerce.number().pipe(revision) });
 export const checkParams = z.object({ checkId: uuid });
 export const checkAgentParams = checkParams.extend({ serverId: id });
+export const checkRetirement = z.strictObject({ expectedRevision: revision, expectedPolicyRevision: revision,
+  legacyKey: z.string().min(1).max(246) });
+export const checkNotification = z.strictObject({ expectedRevision: revision, notify: z.boolean() });
+export const assignmentProtocol = z.object({ version: z.enum(['1', '2']).default('1') });
 
 const paging = { page: z.coerce.number().int().min(1).max(10_000).default(1), pageSize: z.coerce.number().int().min(1).max(50).default(20) };
 export const checkPage = z.object(paging);
 export const checkPageMeta = z.object({ page: z.number().int(), pageSize: z.number().int(), total: z.number().int() });
-export const agentCheckAssignment = checkDefinition.pick({ target: true, intervalSeconds: true, timeoutSeconds: true }).extend({ id: uuid, revision });
+export const agentCheckAssignment = checkDefinition.pick({ target: true, intervalSeconds: true, timeoutSeconds: true }).extend({ id: uuid, revision })
+  .refine(checkInterval, checkIntervalError);
 const outcomes = z.enum(['reachable', 'unreachable', 'blocked', 'present', 'absent', 'incomplete']);
 export const agentCheckResult = z.strictObject({
   assignmentId: uuid, revision, observationId: uuid, outcome: outcomes,
@@ -61,11 +78,24 @@ export const resultView = z.object({
   durationMs: z.number().int().nonnegative(), httpStatus: statusCode.nullable(),
 });
 export const checkAssignableServer = z.object({ id, name: z.string().nullable(), os: z.string().nullable() });
-const checkRecipient = checkAssignableServer.extend({ status: targetState, latest: resultView.nullable() });
+const checkRecipient = checkAssignableServer.extend({ status: targetState, latest: resultView.nullable(),
+  notify: z.boolean(), canConfigure: z.boolean(),
+  retirement: z.object({ legacyKey: z.string(), policyRevision: revision }).nullable(),
+  retiredLegacyAt: z.iso.datetime().nullable(),
+});
 export const checkView = checkDefinition.extend({
   id: uuid, revision, status: aggregateState, recipients: z.array(checkRecipient), canManage: z.boolean(),
 });
 export const legacyCheck = z.object({ label: z.string(), target: checkTarget });
+export const checkBucket = z.object({
+  id: uuid, revision, at: z.iso.datetime(), bucketSeconds: z.number().int().positive(),
+  success: z.number().int().nonnegative(), failure: z.number().int().nonnegative(), unknown: z.number().int().nonnegative(),
+  duration: z.object({ avg: z.number().nonnegative(), min: z.number().int().nonnegative(), max: z.number().int().nonnegative() }),
+});
+export const checkTrend = z.object({
+  windowStart: z.number().int(), windowEnd: z.number().int(),
+  points: z.array(checkBucket.omit({ id: true, revision: true, at: true }).extend({ at: z.number().int() })),
+});
 
 export type CheckTarget = z.infer<typeof checkTarget>;
 export type CheckDefinition = z.infer<typeof checkDefinition>;

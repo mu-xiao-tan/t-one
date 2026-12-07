@@ -92,6 +92,7 @@ export function ConfirmAction({
   confirmLabel,
   error,
   busy,
+  disabled = false,
   onCancel,
   onConfirm,
 }: {
@@ -101,6 +102,7 @@ export function ConfirmAction({
   readonly confirmLabel?: string;
   readonly error?: ReactNode;
   readonly busy: boolean;
+  readonly disabled?: boolean;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }): ReactElement {
@@ -122,7 +124,7 @@ export function ConfirmAction({
           <AlertDialogCancel disabled={busy}>
             {t('settings.cancel')}
           </AlertDialogCancel>
-          <Button variant='destructive' disabled={busy} onClick={onConfirm}>
+          <Button variant='destructive' disabled={busy || disabled} onClick={onConfirm}>
             {busy
               ? t('settings.saving')
               : (confirmLabel ?? t('settings.confirm'))}

@@ -39,8 +39,8 @@ type telemetryCounters struct {
 	firstOK, secondOK bool
 }
 
-func counterRate(previous, current uint64, previousOK, currentOK bool, seconds float64) *float64 {
-	if !previousOK || !currentOK || current < previous || seconds < 30 || seconds > 90 {
+func counterRate(previous, current uint64, previousOK, currentOK bool, seconds, cadence float64) *float64 {
+	if !previousOK || !currentOK || current < previous || seconds < cadence/2 || seconds > cadence*1.5 {
 		return nil
 	}
 	return new(float64(current-previous) / seconds)
@@ -72,6 +72,7 @@ type counterBaseline struct {
 type hostTelemetrySampler struct {
 	previousAt        time.Time
 	interfaces, disks []counterBaseline
+	cadence           time.Duration
 }
 
 func previousCounters(rows []counterBaseline, id string) telemetryCounters {
@@ -89,6 +90,10 @@ func (s *hostTelemetrySampler) sample(now time.Time) *client.HostTelemetry {
 
 func (s *hostTelemetrySampler) update(now time.Time, load *client.HostLoad, volumes []client.HostVolume, interfaces []interfaceReading, disks []diskReading) *client.HostTelemetry {
 	seconds := now.Sub(s.previousAt).Seconds()
+	cadence := s.cadence.Seconds()
+	if cadence == 0 {
+		cadence = 60
+	}
 	telemetry := &client.HostTelemetry{
 		Load: load, Volumes: volumes,
 		Interfaces: make([]client.HostInterface, len(interfaces)), DiskIO: make([]client.HostDiskIO, len(disks)),
@@ -102,8 +107,8 @@ func (s *hostTelemetrySampler) update(now time.Time, load *client.HostLoad, volu
 		telemetry.Interfaces[i] = client.HostInterface{
 			HostDimension: row.HostDimension,
 			RXBytes:       telemetryInteger(current.first, current.firstOK), TXBytes: telemetryInteger(current.second, current.secondOK),
-			RXBytesPerSecond: counterRate(previous.first, current.first, previous.firstOK, current.firstOK, seconds),
-			TXBytesPerSecond: counterRate(previous.second, current.second, previous.secondOK, current.secondOK, seconds),
+			RXBytesPerSecond: counterRate(previous.first, current.first, previous.firstOK, current.firstOK, seconds, cadence),
+			TXBytesPerSecond: counterRate(previous.second, current.second, previous.secondOK, current.secondOK, seconds, cadence),
 			RXLinkBits:       telemetryInteger(row.rxLink, row.rxLink != 0), TXLinkBits: telemetryInteger(row.txLink, row.txLink != 0),
 		}
 	}
@@ -111,8 +116,8 @@ func (s *hostTelemetrySampler) update(now time.Time, load *client.HostLoad, volu
 		previous, current := previousCounters(s.disks, row.ID), row.telemetryCounters
 		telemetry.DiskIO[i] = client.HostDiskIO{
 			HostDimension:       row.HostDimension,
-			ReadBytesPerSecond:  counterRate(previous.first, current.first, previous.firstOK, current.firstOK, seconds),
-			WriteBytesPerSecond: counterRate(previous.second, current.second, previous.secondOK, current.secondOK, seconds),
+			ReadBytesPerSecond:  counterRate(previous.first, current.first, previous.firstOK, current.firstOK, seconds, cadence),
+			WriteBytesPerSecond: counterRate(previous.second, current.second, previous.secondOK, current.secondOK, seconds, cadence),
 		}
 	}
 	s.interfaces, s.disks = s.interfaces[:0], s.disks[:0]

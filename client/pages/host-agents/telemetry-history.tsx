@@ -1,83 +1,152 @@
 import { useTranslation } from '@nocobase/i18n/client';
 import { useId, useState } from 'react';
+import { RefreshIndicator } from '#components/loading';
 import { FieldLabel } from '#components/ui/field';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '#components/ui/select';
-import { hostVolumeTotalKey } from '../../../shared/host-volume-capacity.js';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '#components/ui/select';
 import { ReadFeedback } from '../inventory/feedback.js';
-import { useMonitoring, type MonitoringDays, type TelemetryChoice } from './monitoring-model.js';
+import type { MonitoringRange, MonitoringWindow } from '../../../shared/monitoring-window.js';
+import { useMonitoring, type MonitoringTelemetry, type TelemetryPoint } from './monitoring-model.js';
 import { TelemetryLineChart } from './monitoring-trend.js';
+import { AgentStamp } from './status.js';
 import { useTelemetryFormat } from './telemetry-format.js';
+import { telemetryCategory, telemetryCategoryLabels, telemetryReadings, telemetrySourceLabel, type TelemetryCategory, type TelemetryKey, type TelemetrySource } from './telemetry-sources.js';
 
-export function HostTelemetryTrends({ serverId, days, choices }: {
+const sourceLabels = {
+  volume: 'agentTelemetry.volumeSource', network: 'agentTelemetry.networkSource', load: 'agentTelemetry.load',
+  disk: 'agentTelemetry.diskSource', process: 'agentTelemetry.processSource',
+} as const;
+
+export function TelemetryTrendGroup({ serverId, range, category, sources, latest, windows }: {
   readonly serverId: string;
-  readonly days: MonitoringDays;
-  readonly choices: readonly TelemetryChoice[];
+  readonly range: MonitoringRange;
+  readonly category: TelemetryCategory;
+  readonly sources: readonly TelemetrySource[];
+  readonly latest?: MonitoringTelemetry;
+  readonly windows: boolean;
 }) {
   const { t } = useTranslation();
   const headingId = useId();
   const selectId = useId();
-  const [selected, setSelected] = useState<string>();
-  const items = choices.map(({ key, name }) => ({ value: key, label: key === 'load' ? t('agentTelemetry.load')
-    : key === hostVolumeTotalKey ? t('agentTelemetry.volumeTotal')
-      : key.startsWith('volume:') ? t('agentTelemetry.volume', { name })
-        : key.startsWith('network:') ? t('agentTelemetry.network', { name }) : t('agentTelemetry.disk', { name }) }));
-  const choice = items.find(({ value }) => value === selected) ?? items[0];
+  const [selected, setSelected] = useState<TelemetryKey>();
+  const source = sources.find(({ key }) => key === selected) ?? sources[0];
+  const items = sources.map((item) => ({ value: item.key, label: telemetrySourceLabel(t, item) }));
+  if (!source && (category === 'disk' || category === 'process')) return null;
   return (
-    <section aria-labelledby={headingId} className='flex min-w-0 flex-col gap-2'>
-      <h5 id={headingId} className='text-sm font-semibold'>{t('agentTelemetry.history')}</h5>
-      {choice ? (
-        <>
-          <div className='flex flex-wrap items-center gap-2'>
-            <FieldLabel htmlFor={selectId}>{t('agentTelemetry.choose')}</FieldLabel>
-            <Select<string> items={items} value={choice.value} onValueChange={(value) => setSelected(value ?? undefined)}>
-              <SelectTrigger id={selectId} aria-label={t('agentTelemetry.choose')} className='max-w-full'><SelectValue /></SelectTrigger>
-              <SelectContent><SelectGroup>{items.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
+    <section aria-labelledby={headingId} className='flex min-w-0 flex-col gap-3'>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <h5 id={headingId} className='text-sm font-semibold'>{t(telemetryCategoryLabels[category])}</h5>
+        {source && (category === 'volume' || sources.length > 1) ? (
+          <div className='flex min-w-0 flex-wrap items-center gap-2'>
+            <FieldLabel htmlFor={selectId}>{t(sourceLabels[category])}</FieldLabel>
+            <Select<TelemetryKey> items={items} value={source.key} onValueChange={(value) => setSelected(value ?? undefined)}>
+              <SelectTrigger id={selectId} className='min-w-0 max-w-full'><SelectValue /></SelectTrigger>
+              <SelectContent>{items.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
             </Select>
           </div>
-          <SelectedTelemetryTrend key={`${serverId}:${days}:${choice.value}`} serverId={serverId} days={days} selection={choice.value} label={choice.label} />
-        </>
-      ) : <p className='text-sm text-muted-foreground'>{t('agentTelemetry.emptyHistory')}</p>}
+        ) : null}
+      </div>
+      {source ? <SelectedTrend key={source.key} serverId={serverId} range={range} source={source} latest={latest} />
+        : <p className='text-sm text-muted-foreground'>{t(category === 'load' && windows ? 'agentTelemetry.windowsLoad' : 'agentTelemetry.unavailableCategory')}</p>}
     </section>
   );
 }
 
-function SelectedTelemetryTrend({ serverId, days, selection, label }: {
+function SelectedTrend({ serverId, range, source, latest }: {
   readonly serverId: string;
-  readonly days: MonitoringDays;
-  readonly selection: string;
-  readonly label: string;
+  readonly range: MonitoringRange;
+  readonly source: TelemetrySource;
+  readonly latest?: MonitoringTelemetry;
+}) {
+  const { t } = useTranslation();
+  const read = useMonitoring(serverId, range, source.key);
+  const values = telemetryReadings(source.key, latest);
+  const points = read.data?.telemetryHistory?.points;
+  return <>
+    {values ? <CurrentTelemetry source={source} values={values} /> : null}
+    {read.error || !read.data ? <ReadFeedback identity={read.path} error={read.error} retry={read.reload} /> : (
+      <div className='relative min-w-0'>
+        <RefreshIndicator pending={read.loading} identity={read.path} />
+        <TelemetryTrend key={read.path} source={source} windowStart={read.data.windowStart} windowEnd={read.data.windowEnd} points={points} />
+      </div>
+    )}
+    {values === undefined && !read.error && read.data && telemetryCategory(source.key) !== 'process'
+      ? <p className='text-sm text-muted-foreground'>{t('agentTelemetry.noCurrentReading')}</p> : null}
+  </>;
+}
+
+type ReadingFormat = 'percent' | 'bytes' | 'number' | 'rate' | 'link';
+type ReadingSeries = readonly [index: number, label: string];
+
+function telemetryGraphs(key: TelemetryKey) {
+  if (key === 'processCount') return [['', [[0, 'agentTelemetry.processCount']], 'number']] as const;
+  switch (telemetryCategory(key)) {
+    case 'load': return [['', [[0, 'agentTelemetry.load1'], [1, 'agentTelemetry.load5'], [2, 'agentTelemetry.load15']], 'number']] as const;
+    case 'volume': return [
+      ['agentTelemetry.usedPercent', [[0, 'agentTelemetry.usedPercent']], 'percent'],
+      ['', [[1, 'agentTelemetry.used'], [2, 'agentTelemetry.total']], 'bytes'],
+    ] as const;
+    case 'network': return [
+      ['', [[0, 'agentTelemetry.rxRate'], [1, 'agentTelemetry.txRate']], 'rate'],
+      ['agentTelemetry.interfaceCounters', [[2, 'agentTelemetry.rxBytes'], [3, 'agentTelemetry.txBytes']], 'bytes'],
+      ['agentTelemetry.linkSpeeds', [[4, 'agentTelemetry.rxLink'], [5, 'agentTelemetry.txLink']], 'link'],
+    ] as const;
+    case 'disk': return [['', [[0, 'agentTelemetry.read'], [1, 'agentTelemetry.write']], 'rate']] as const;
+    case 'process': return [
+      ['agentTelemetry.processCpu', [[0, 'agentTelemetry.processCpu']], 'percent'],
+      ['agentTelemetry.processMemory', [[1, 'agentTelemetry.processMemory']], 'bytes'],
+    ] as const;
+  }
+}
+
+function CurrentTelemetry({ source, values }: { readonly source: TelemetrySource; readonly values: readonly (number | null)[] }) {
+  const { t } = useTranslation();
+  const format = useTelemetryFormat();
+  return <dl aria-label={t('agentTelemetry.currentValues')} className='flex min-w-0 flex-wrap gap-x-5 gap-y-2 rounded-md border p-3 text-sm'>
+    {telemetryGraphs(source.key).flatMap(([, entries, kind]) => entries.map(([index, key]) => (
+      <div key={index}>
+        <dt className='text-muted-foreground'>{t(key)}</dt>
+        <dd className='font-medium tabular-nums'>{format[kind](values[index])}</dd>
+      </div>
+    )))}
+  </dl>;
+}
+
+export function TelemetryTrend({ source, points = [], windowStart, windowEnd }: MonitoringWindow & {
+  readonly source: TelemetrySource;
+  readonly points?: readonly TelemetryPoint[];
 }) {
   const { t } = useTranslation();
   const format = useTelemetryFormat();
-  const read = useMonitoring(serverId, days, selection);
-  if (read.error || !read.data) return <ReadFeedback identity={read.path} error={read.error} retry={read.reload} />;
-  const points = read.data.telemetryHistory?.points ?? [];
-  const empty = t('agentTelemetry.noSeries');
-  const hint = t('agentTelemetry.chartHint');
-  const { windowEnd } = read.data;
-  const graph = (chartLabel: string, entries: readonly [index: number, label: string][], kind: 'percent' | 'bytes' | 'number' | 'rate' | 'link') => {
-    let maximum = kind === 'percent' ? 100 : 0;
-    if (kind !== 'percent') {
-      for (const point of points) {
-        for (const [index] of entries) maximum = Math.max(maximum, point.metrics[index]?.max ?? 0);
-      }
+  const name = telemetrySourceLabel(t, source);
+  const latest = points.at(-1);
+  const category = telemetryCategory(source.key);
+  if (!latest) return <p className='text-sm text-muted-foreground'>{t('agentTelemetry.noSeries')}</p>;
+  const groups = telemetryGraphs(source.key).flatMap(([label, entries, kind]) => {
+    const maximum = graphMaximum(points, entries, kind);
+    return maximum === undefined ? [] : [{ label, entries, kind, maximum }];
+  });
+  if (!groups.length) return <p className='text-sm text-muted-foreground'>{t('agentTelemetry.noSeries')}</p>;
+  return <div className='min-w-0 space-y-2'>
+    {category === 'process' ? (
+      <p className='text-sm text-muted-foreground'>{t('agentTelemetry.latestRetainedSample')}: <AgentStamp value={new Date(latest.at).toISOString()} /></p>
+    ) : null}
+    <div className='grid min-w-0 gap-2'>
+      {groups.map(({ label, entries, kind, maximum }) => (
+        <TelemetryLineChart key={label || source.key} points={points} windowStart={windowStart} windowEnd={windowEnd}
+          maximum={maximum} label={label ? t(label) : name} empty={t('agentTelemetry.noSeries')} hint={t('agentTelemetry.chartHint')}
+          series={entries.map(([index, key]) => ({ index, label: t(key) }))} format={format[kind]} />
+      ))}
+    </div>
+  </div>;
+}
+
+function graphMaximum(points: readonly TelemetryPoint[], entries: readonly ReadingSeries[], kind: ReadingFormat) {
+  let maximum: number | undefined;
+  for (const point of points) {
+    for (const [index] of entries) {
+      const value = point.metrics[index]?.max;
+      if (value !== undefined) maximum = Math.max(maximum ?? 0, value);
     }
-    return <TelemetryLineChart points={points} days={days} windowEnd={windowEnd} maximum={maximum || 1} label={chartLabel} empty={empty} hint={hint}
-      series={entries.map(([index, label]) => ({ index, label }))} format={format[kind]} />;
-  };
-  if (selection === 'load') return graph(label, [[0, t('agentTelemetry.load1')], [1, t('agentTelemetry.load5')], [2, t('agentTelemetry.load15')]], 'number');
-  if (selection.startsWith('volume:')) return (
-    <div className='grid min-w-0 gap-2 lg:grid-cols-2'>
-      {graph(t('agentTelemetry.usedPercent'), [[0, t('agentTelemetry.usedPercent')]], 'percent')}
-      {graph(label, [[1, t('agentTelemetry.used')], [2, t('agentTelemetry.total')]], 'bytes')}
-    </div>
-  );
-  if (selection.startsWith('network:')) return (
-    <div className='grid min-w-0 gap-2 lg:grid-cols-2'>
-      {graph(label, [[0, t('agentTelemetry.rxRate')], [1, t('agentTelemetry.txRate')]], 'rate')}
-      {graph(t('agentTelemetry.interfaceCounters'), [[2, t('agentTelemetry.rxBytes')], [3, t('agentTelemetry.txBytes')]], 'bytes')}
-      {graph(t('agentTelemetry.linkSpeeds'), [[4, t('agentTelemetry.rxLink')], [5, t('agentTelemetry.txLink')]], 'link')}
-    </div>
-  );
-  return graph(label, [[0, t('agentTelemetry.read')], [1, t('agentTelemetry.write')]], 'rate');
+  }
+  return maximum === undefined ? undefined : Math.max(maximum, kind === 'percent' ? 100 : 1);
 }

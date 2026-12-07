@@ -2,55 +2,58 @@ import { useTranslation } from '@nocobase/i18n/client';
 import { useId, useState, type ReactNode } from 'react';
 import { RefreshIndicator } from '#components/loading';
 import { StatusBadge } from '#components/status-badge';
-import { FieldLabel } from '#components/ui/field';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '#components/ui/select';
+import type { MonitoringRange } from '../../../shared/monitoring-window.js';
 import { ReadFeedback } from '../inventory/feedback.js';
 import type { AgentConnection } from './model.js';
-import { MonitoringLatest } from './monitoring-live.js';
-import { monitoringMetrics, useMonitoring, type MonitoringDays, type MonitoringEvent } from './monitoring-model.js';
+import { MonitoringHealth, MonitoringLatest } from './monitoring-live.js';
+import { monitoringMetrics, useMonitoring, type MonitoringEvent } from './monitoring-model.js';
+import { MonitoringRangePicker } from './monitoring-range.js';
 import { MonitoringTrend } from './monitoring-trend.js';
 import { AgentStamp } from './status.js';
-import { HostTelemetryTrends } from './telemetry-history.js';
+import { TelemetryTrendGroup } from './telemetry-history.js';
+import { telemetryCategory, telemetrySources, type TelemetryCategory } from './telemetry-sources.js';
 
-const ranges = [1, 7, 30] as const;
+const groups = ['volume', 'network', 'load', 'disk', 'process'] as const satisfies readonly TelemetryCategory[];
 
-export function AgentMonitoring({ serverId, connection, heartbeatSnapshot, view = 'all' }: {
+export function AgentMonitoring({ serverId, connection, heartbeatSnapshot }: {
   readonly serverId: string;
   readonly connection: AgentConnection;
   readonly heartbeatSnapshot: ReactNode;
-  readonly view?: 'all' | 'latest' | 'history';
 }) {
   const { t } = useTranslation();
   const headingId = useId();
-  const rangeId = useId();
-  const [days, setDays] = useState<MonitoringDays>(1);
-  const read = useMonitoring(serverId, days, view === 'latest' ? undefined : 'catalog');
-  const items = ranges.map((value) => ({ value, label: t('hostAgents.monitoring.days', { count: value }) }));
+  const [range, setRange] = useState<MonitoringRange>(1);
+  const read = useMonitoring(serverId, range, 'catalog');
   const data = read.data;
+  const latest = data?.live?.telemetry;
+  const windows = data?.os === 'windows';
+  const sources = telemetrySources(data?.telemetryHistory?.choices ?? [], latest, windows);
+  const volumeHistory = sources.some(({ key }) => telemetryCategory(key) === 'volume');
   return (
     <section aria-labelledby={headingId} className='relative flex min-w-0 flex-col gap-4 border-t pt-4'>
-      <div className='flex flex-wrap items-center justify-between gap-2'>
+      <div className='flex min-w-0 flex-wrap items-start justify-between gap-2'>
         <h4 id={headingId} className='text-sm font-semibold'>{t('hostAgents.monitoring.title')}</h4>
-        {view !== 'latest' ? (
-          <div className='flex flex-wrap items-center gap-2'>
-            <FieldLabel htmlFor={rangeId}>{t('hostAgents.monitoring.range')}</FieldLabel>
-            <Select<MonitoringDays> items={items} value={days} onValueChange={(value) => { if (value !== null) setDays(value); }}>
-              <SelectTrigger id={rangeId} aria-label={t('hostAgents.monitoring.range')}><SelectValue /></SelectTrigger>
-              <SelectContent><SelectGroup>{items.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
-            </Select>
-          </div>
-        ) : null}
+        <MonitoringRangePicker value={range} onChange={setRange} />
       </div>
       {read.error || !data ? <ReadFeedback identity={read.path} error={read.error} retry={read.reload} /> : null}
-      {view !== 'history' && !data?.live ? heartbeatSnapshot : null}
+      {!data?.live ? heartbeatSnapshot : null}
       {data ? (
         <>
           {read.error ? <p className='text-sm text-muted-foreground'>{t('listFeedback.refreshFailed')}</p> : null}
           <RefreshIndicator pending={read.loading} identity={read.path} />
-          {view !== 'latest' ? <MonitoringTrend key={days} days={days} historical={data.historical} windowEnd={data.windowEnd} windows={data.os === 'windows'} /> : null}
-          {view !== 'latest' && data.telemetryHistory ? <HostTelemetryTrends serverId={serverId} days={days} choices={data.telemetryHistory.choices} /> : null}
-          {view !== 'history' ? <MonitoringLatest live={data.live} policy={data.policy} connection={connection} refreshFailed={Boolean(read.error)} windows={data.os === 'windows'} /> : null}
-          {view !== 'latest' ? <MonitoringEvents events={data.events} /> : null}
+          <MonitoringLatest live={data.live} policy={data.policy} connection={connection} windowEnd={data.serverNow}
+            refreshFailed={Boolean(read.error)} windows={windows} showSystemDisk={!latest?.volumes.length} />
+          <MonitoringTrend key={read.path} windowStart={data.windowStart} windowEnd={data.windowEnd} historical={data.historical} windows={windows} showSystemDisk={!volumeHistory} />
+        </>
+      ) : null}
+      <div hidden={!data} className='min-w-0 space-y-4'>
+        {groups.map((category) => <TelemetryTrendGroup key={category} serverId={serverId} range={range} category={category}
+          sources={sources.filter(({ key }) => telemetryCategory(key) === category)} latest={latest} windows={windows} />)}
+      </div>
+      {data ? (
+        <>
+          <MonitoringHealth live={data.live} policy={data.policy} />
+          <MonitoringEvents events={data.events} />
         </>
       ) : null}
     </section>
@@ -71,7 +74,7 @@ function MonitoringEvents({ events }: { readonly events: readonly MonitoringEven
               : key === 'cpu' || key === 'memory' || key === 'disk' ? t(monitoringMetrics[key])
                 : key.startsWith('process:') ? t('hostAgents.monitoring.eventProcess', { name: key.slice('process:'.length) })
                   : key.startsWith('probe:') ? t('hostAgents.monitoring.eventProbe', { url: key.slice('probe:'.length) })
-                    : t('hostAgents.monitoring.unknown');
+                    : key.startsWith('check:') ? t('agentChecks.title') : t('hostAgents.monitoring.unknown');
             return (
               <li key={event.id} className='flex flex-wrap items-center justify-between gap-x-4 gap-y-1 p-3 text-sm'>
                 <div className='flex min-w-0 flex-wrap items-center gap-2'>

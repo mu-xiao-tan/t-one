@@ -81,6 +81,7 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 	acceptsSnapshot := false
 	acceptsInventoryProfile := false
 	acceptsPreviewUpdates := false
+	acceptsMonitoringSeconds := false
 	var nextInventoryProfile time.Time
 	for ctx.Err() == nil {
 		value, err := app.paths.loadLocal()
@@ -93,7 +94,8 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 		beat := client.Heartbeat{
 			Version: app.version, OS: runtime.GOOS, Arch: runtime.GOARCH, Build: app.build,
 			AppliedRevision: state.Revision, IntervalSeconds: state.IntervalSeconds,
-			PreviewUpdates: managed && state.PreviewUpdates && acceptsPreviewUpdates,
+			PreviewUpdates:    managed && state.PreviewUpdates && acceptsPreviewUpdates,
+			MonitoringSeconds: managed && acceptsMonitoringSeconds,
 		}
 		beat.ResourceSnapshot = sampler.sample(acceptsSnapshot)
 		if acceptsInventoryProfile && !time.Now().Before(nextInventoryProfile) {
@@ -105,6 +107,9 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 			if err == nil {
 				setMonitoring(response.Monitoring)
 			} else if errors.As(err, &rejected) && (rejected.Status == 401 || rejected.Status == 403) {
+				setMonitoring(nil)
+			} else if beat.MonitoringSeconds && errors.As(err, &rejected) && rejected.Status == 400 {
+				// A rolled-back server can reject the negotiated field; stop v2 uploads before retrying an old heartbeat.
 				setMonitoring(nil)
 			}
 		}
@@ -124,6 +129,7 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 		acceptsSnapshot = err == nil && response.AcceptsResourceSnapshot
 		acceptsInventoryProfile = err == nil && response.AcceptsInventoryProfile
 		acceptsPreviewUpdates = err == nil && response.AcceptsPreviewUpdates
+		acceptsMonitoringSeconds = err == nil && response.AcceptsMonitoringSeconds
 		if !acceptsInventoryProfile {
 			nextInventoryProfile = time.Time{}
 		} else if beat.InventoryProfile != nil {

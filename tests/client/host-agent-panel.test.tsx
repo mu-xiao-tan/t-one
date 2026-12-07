@@ -14,6 +14,8 @@ import type { MonitoringData, MonitoringPolicy } from '../../client/pages/host-a
 import HostAgentSettings from '../../client/pages/settings/host-agents/index.js';
 import AgentOverviewPage from '../../client/pages/host-agents/overview.js';
 import AgentHealthPage from '../../client/pages/host-agents/health.js';
+import AgentMonitoringPage from '../../client/pages/host-agents/monitoring-page.js';
+import AgentChartEditor from '../../client/pages/host-agents/chart-editor.js';
 
 const id = 'ab8aacaa-4a5d-4893-8910-bbcae26c590b';
 const otherId = 'ab8aacaa-4a5d-4893-8910-bbcae26c590c';
@@ -49,7 +51,11 @@ async function renderAgent({ initial, route = '/detail', serverAccess = true, si
   await renderWithApp(
     <AuthenticationProvider>
       <Routes>
-        <Route path='/agents' element={<AgentOverviewPage />} />
+        <Route path='/agents' element={<AgentOverviewPage />}>
+          <Route path='charts/new' element={<AgentChartEditor />} />
+          <Route path='charts/:chartId/edit' element={<AgentChartEditor />} />
+        </Route>
+        <Route path='/agents/monitoring' element={<AgentMonitoringPage />} />
         <Route path='/agents/health' element={<AgentHealthPage />} />
         <Route path='/detail' element={<AgentPanel serverId={id} />} />
         <Route path={settings} element={<HostAgentSettings />} />
@@ -85,6 +91,7 @@ async function renderAgent({ initial, route = '/detail', serverAccess = true, si
           if (target === `inventory/servers/${id}`) return { data: { id, name: 'Linux A' } };
           if (target === `inventory/servers/${otherId}`) return new Response(null, { status: 404 });
           if (url.pathname.endsWith('/inventory/servers')) return { data: [{ id, name: 'Linux A' }, { id: otherId, name: 'Linux B' }], meta: { total: 2 } };
+          if (url.pathname.endsWith('/hostAgents/boundServers')) return { data: [{ id, name: 'Linux A', os: agent.os }] };
           if (url.pathname.endsWith('/hostAgents')) return { data: { [id]: agent } };
           return new Response(null, { status: 404 });
         })(request);
@@ -228,7 +235,7 @@ it('shows the invitation once without embedding it in the login command and revo
 it('validates input, sends a cleared override with its revision, and can pause the assigned update', async () => {
   const user = userEvent.setup();
   const writes: { endpoint: string; body: unknown; key: string | null }[] = [];
-  await renderAgent({
+  const requests = await renderAgent({
     initial: state({ state: 'online', capabilities: { bind: false, configure: true, update: true, history: true } }),
     route: `${settings}?server=${id}`,
     respond: async (request, read, change) => {
@@ -253,7 +260,7 @@ it('validates input, sends a cleared override with its revision, and can pause t
   await user.clear(interval);
   await user.click(screen.getByRole('button', { name: 'Save heartbeat configuration' }));
   expect(await screen.findByText('The Agent has not confirmed the saved revision.')).toBeVisible();
-  expect(await screen.findByText('No Agent activity has been recorded for this server.')).toBeVisible();
+  expect(requests.some((request) => request.includes(`${path}/history`))).toBe(false);
   const version = screen.getByRole('textbox', { name: 'Target version' });
   await user.type(version, '1.2.3-rc.1');
   expect(screen.getByRole('button', { name: 'Set target version' })).toBeDisabled();
@@ -267,6 +274,9 @@ it('validates input, sends a cleared override with its revision, and can pause t
     { endpoint: 'update', body: { version: '1.2.3' }, key: expect.any(String) },
     { endpoint: 'update', body: { version: null }, key: expect.any(String) },
   ]);
+  await user.click(screen.getByRole('tab', { name: 'Activity' }));
+  expect(await screen.findByText('No Agent activity has been recorded for this server.')).toBeVisible();
+  expect(screen.queryByRole('textbox', { name: 'Target version' })).not.toBeInTheDocument();
   expect(new Set(writes.map(({ key }) => key)).size).toBe(3);
 });
 
@@ -357,6 +367,7 @@ it('identifies test Agents and prevents mixed-channel wave assignment without pr
 
 const monitoringPath = `/${path}/monitoring`;
 const monitorEnd = Date.parse(lastSeen);
+const monitorWindow = { windowStart: monitorEnd - 86_400_000, windowEnd: monitorEnd, serverNow: monitorEnd };
 const monitorUrl = 'https://www.nocobase.com/';
 const monitorPolicy: MonitoringPolicy = {
   revision: 3,
@@ -369,7 +380,7 @@ const monitorPolicy: MonitoringPolicy = {
 it('reads scoped monitoring history, selects samples across a gap, and distinguishes stale, missing and unknown data', async () => {
   const user = userEvent.setup();
   const data: MonitoringData = {
-    windowEnd: monitorEnd,
+    ...monitorWindow,
     policy: monitorPolicy,
     live: {
       at: monitorEnd - 60_000, receivedAt: monitorEnd - 40_000, revision: 3, stale: true,
@@ -393,6 +404,7 @@ it('reads scoped monitoring history, selects samples across a gap, and distingui
   };
   const requests = await renderAgent({
     initial: state({ state: 'online', monitoringSupported: true }),
+    route: `/agents/monitoring?server=${id}`,
     respond: (request) => {
       const url = new URL(request.url);
       if (!url.pathname.endsWith(monitoringPath)) return;
@@ -409,14 +421,17 @@ it('reads scoped monitoring history, selects samples across a gap, and distingui
   const latest = within(monitoring.getByRole('region', { name: 'Latest monitoring report' }));
   expect(latest.getByText('Stale report')).toBeVisible();
   expect(latest.getByText('Received at').nextElementSibling?.firstElementChild).toHaveAttribute('datetime', new Date(monitorEnd - 40_000).toISOString());
-  expect(latest.getByText('worker').closest('li')).toHaveTextContent('Unknown');
-  expect(latest.getByText('Failed (HTTP 302)').parentElement).toHaveTextContent(/Latency: 123\s*ms/u);
-  expect(latest.getByText('2 MiB')).toBeVisible();
+  expect(latest.getByText('Sample age').nextElementSibling).toHaveTextContent('1 minute ago');
+  await user.click(monitoring.getByText('Processes and health'));
+  expect(monitoring.getByText('worker', { exact: true }).closest('li')).toHaveTextContent('Unknown');
+  expect(monitoring.getByText('Failed (HTTP 302)').parentElement).toHaveTextContent(/Latency: 123\s*ms/u);
+  expect(monitoring.getByText('Top processes by resident memory (RSS)').parentElement).toHaveTextContent('2 MiB');
   const events = within(monitoring.getByRole('region', { name: 'Fault and recovery events' }));
   expect(events.getByText('Process: worker').closest('li')).toHaveTextContent('Fault');
   expect(events.getByText(`HTTPS probe: ${monitorUrl}`).closest('li')).toHaveTextContent('Recovered');
 
   const range = monitoring.getByRole('combobox', { name: 'History range' });
+  expect(range).toHaveTextContent('Last 24 hours');
   await user.click(range);
   await user.click(await screen.findByRole('option', { name: 'Last 7 days' }));
   expect(await monitoring.findByText('No resource samples in this range.')).toBeVisible();
@@ -424,9 +439,49 @@ it('reads scoped monitoring history, selects samples across a gap, and distingui
   await user.click(range);
   await user.click(await screen.findByRole('option', { name: 'Last 30 days' }));
   expect(await monitoring.findByText('No resource samples in this range.')).toBeVisible();
+  await user.click(range);
+  await user.click(await screen.findByRole('option', { name: 'Last 365 days' }));
+  expect(await monitoring.findByText('No resource samples in this range.')).toBeVisible();
   expect(requests.filter((request) => request.includes(monitoringPath))).toEqual([
     `GET /api${monitoringPath}?days=1&telemetry=catalog`, `GET /api${monitoringPath}?days=7&telemetry=catalog`, `GET /api${monitoringPath}?days=30&telemetry=catalog`,
+    `GET /api${monitoringPath}?days=365&telemetry=catalog`,
   ]);
+});
+
+it('applies a custom history window only when both endpoints are valid', async () => {
+  const user = userEvent.setup();
+  const ranges: URLSearchParams[] = [];
+  await renderAgent({ initial: state({ state: 'online', monitoringSupported: true }), route: `/agents/monitoring?server=${id}`, respond(request) {
+    const url = new URL(request.url);
+    if (!url.pathname.endsWith(monitoringPath)) return;
+    const { searchParams } = url;
+    ranges.push(searchParams);
+    const from = searchParams.get('from');
+    const to = searchParams.get('to');
+    return Response.json({ data: { ...monitorWindow, ...(from && to ? { windowStart: Date.parse(from), windowEnd: Date.parse(to) } : {}),
+      policy: monitorPolicy, live: null, events: [], historical: from ? [
+        { at: Date.parse(from) + 60_000, spanSeconds: 60, cpu: { avg: 19, min: 12, max: 25, count: 2 }, memory: null, disk: null },
+      ] : [],
+    } });
+  } });
+  const range = await screen.findByRole('combobox', { name: 'History range' });
+  await user.click(range);
+  await user.click(await screen.findByRole('option', { name: 'Last 3 hours' }));
+  await waitFor(() => expect(ranges.at(-1)?.get('hours')).toBe('3'));
+  await user.click(range);
+  await user.click(await screen.findByRole('option', { name: 'Custom range' }));
+  const startTime = screen.getByLabelText<HTMLInputElement>('Start time');
+  const initialTime = startTime.value;
+  fireEvent.change(startTime, { target: { value: '' } });
+  const apply = screen.getByRole('button', { name: 'Apply range' });
+  expect(apply).toBeDisabled();
+  expect(ranges.some((query) => query.has('from'))).toBe(false);
+  fireEvent.change(startTime, { target: { value: initialTime } });
+  await user.click(apply);
+  const chart = await screen.findByRole('img', { name: 'Resource usage over time' });
+  expect(within(chart.closest('figure')!).getByText('Avg 19% · Min 12% · Max 25%')).toBeVisible();
+  expect(ranges.at(-1)?.get('to')).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\.000Z$/u);
+  expect(Date.parse(ranges.at(-1)?.get('to') ?? '') - Date.parse(ranges.at(-1)?.get('from') ?? '')).toBe(10_800_000);
 });
 
 it('shows latest capacity totals and individual volumes and keeps each telemetry history source distinct', async () => {
@@ -442,18 +497,21 @@ it('shows latest capacity totals and individual volumes and keeps each telemetry
   ];
   const fresh = { at: monitorEnd, receivedAt: monitorEnd, stale: false, revision: 3, resources: { cpuPercent: 20, memoryPercent: null, rootDiskPercent: null },
     processes: { complete: true, cpu: [], memory: [], tracked: [] }, probes: [], telemetry: { load: null, interfaces: [ethernet], volumes, diskIo: [] } };
-  const data = { os: 'windows', windowEnd: monitorEnd, policy: monitorPolicy, live: fresh, historical: [], events: [] } satisfies MonitoringData;
+  const data = { os: 'windows', ...monitorWindow, policy: monitorPolicy, live: fresh, historical: [], events: [] } satisfies MonitoringData;
   const requests = await renderAgent({
     initial: state({ os: 'windows', state: 'online', monitoringSupported: true }),
+    route: `/agents/monitoring?server=${id}`,
     respond: (request) => {
       const url = new URL(request.url);
       if (!url.pathname.endsWith(monitoringPath)) return;
       const selection = url.searchParams.get('telemetry');
       const choices = selection === 'catalog' ? [
         { key, name: 'Ethernet' }, { key: totalKey, name: totalKey }, { key: rootKey, name: 'C:' }, { key: 'disk:0123456789abcdef', name: 'Disk 0' },
+        { key: 'processCount', name: 'processCount' }, { key: 'process:0123456789abcdef', name: 'nginx' },
       ] : [];
       const values = selection === key ? [1024, null, null, null, null, null]
-        : selection === totalKey ? [37.5, 3072, 8192] : selection === rootKey ? [75, 1536, 2048] : [];
+        : selection === totalKey ? [37.5, 3072, 8192] : selection === rootKey ? [75, 1536, 2048]
+          : selection === 'processCount' ? [42] : selection === 'process:0123456789abcdef' ? [14, 1024] : [];
       const points = values.length ? [{ at: monitorEnd - 60_000, spanSeconds: 60,
         metrics: values.map((value) => value === null ? null : { avg: value, min: value, max: value, count: 1 }) }] : [];
       const live = url.searchParams.get('days') === '7' ? { ...fresh, telemetry: { ...fresh.telemetry, volumes: [] } } : fresh;
@@ -462,51 +520,61 @@ it('shows latest capacity totals and individual volumes and keeps each telemetry
   });
   const latest = within(await screen.findByRole('region', { name: 'Latest monitoring report' }));
   expect(latest.getByText('Windows CPU utilization').nextElementSibling).toHaveTextContent('20%');
-  expect(latest.getByText('Measured receive rate').nextElementSibling).toHaveTextContent('0 B/s');
-  expect(latest.getByText('Measured send rate').nextElementSibling).toHaveTextContent('Unknown');
-  expect(latest.getByText('Received since counter start').nextElementSibling).toHaveTextContent('1 KiB');
-  expect(latest.getByText('Reported receive link speed').nextElementSibling).toHaveTextContent('1 Gbit/s');
-  expect(latest.getByText(/Linux load averages do not apply to Windows/u)).toBeVisible();
-  const total = within(latest.getByText('Reported volume total').closest('li')!);
-  expect(total.getByText('Used space').nextElementSibling).toHaveTextContent('2 KiB');
-  expect(total.getByText('Total capacity').nextElementSibling).toHaveTextContent('8 KiB');
-  expect(total.getByText('Used capacity (%)').nextElementSibling).toHaveTextContent('25%');
-  expect(within(latest.getByText('C:').closest('li')!).getByText('Used capacity (%)').nextElementSibling).toHaveTextContent('50%');
-  expect(within(latest.getByText('D:').closest('li')!).getByText('Total capacity').nextElementSibling).toHaveTextContent('6 KiB');
-  const trends = within(screen.getByRole('region', { name: 'Host telemetry trends' }));
-  const graph = await trends.findByRole('img', { name: 'Interface: Ethernet' });
-  expect(within(graph.closest('figure')!).getByText('Avg 1 KiB/s · Min 1 KiB/s · Max 1 KiB/s')).toBeVisible();
-  const source = trends.getByRole('combobox', { name: 'Metric source' });
-  await user.click(source);
-  await user.click(await screen.findByRole('option', { name: 'Reported volume total' }));
-  const totalGraph = await trends.findByRole('img', { name: 'Reported volume total' });
+  const network = within(screen.getByRole('region', { name: 'Network interfaces' }));
+  const liveNetwork = within(network.getByLabelText('Latest measurements'));
+  expect(liveNetwork.getByText('Measured receive rate').nextElementSibling).toHaveTextContent('0 B/s');
+  expect(liveNetwork.getByText('Measured send rate').nextElementSibling).toHaveTextContent('Unknown');
+  expect(liveNetwork.getByText('Received since counter start').nextElementSibling).toHaveTextContent('1 KiB');
+  expect(liveNetwork.getByText('Reported receive link speed').nextElementSibling).toHaveTextContent('1 Gbit/s');
+  expect(screen.getByText(/Linux load averages do not apply to Windows/u)).toBeVisible();
+  const ethernetGraph = await network.findByRole('img', { name: 'Interface: Ethernet' });
+  expect(within(ethernetGraph.closest('figure')!).getByText('Avg 1 KiB/s · Min 1 KiB/s · Max 1 KiB/s')).toBeVisible();
+
+  const capacity = within(screen.getByRole('region', { name: 'Volume capacity' }));
+  const source = capacity.getByRole('combobox', { name: 'Volume' });
+  expect(source).toHaveTextContent('Reported volume total');
+  let liveCapacity = within(capacity.getByLabelText('Latest measurements'));
+  expect(liveCapacity.getByText('Used space').nextElementSibling).toHaveTextContent('2 KiB');
+  expect(liveCapacity.getByText('Total capacity').nextElementSibling).toHaveTextContent('8 KiB');
+  expect(liveCapacity.getByText('Used capacity (%)').nextElementSibling).toHaveTextContent('25%');
+  const totalGraph = await capacity.findByRole('img', { name: 'Reported volume total' });
   expect(within(totalGraph.closest('figure')!).getByText('Avg 3 KiB · Min 3 KiB · Max 3 KiB')).toBeVisible();
-  expect(trends.getByText('Avg 37.5% · Min 37.5% · Max 37.5%')).toBeVisible();
+  expect(capacity.getByText('Avg 37.5% · Min 37.5% · Max 37.5%')).toBeVisible();
   await user.click(source);
   await user.click(await screen.findByRole('option', { name: 'Volume: C:' }));
-  const volumeGraph = await trends.findByRole('img', { name: 'Volume: C:' });
+  const volumeGraph = await capacity.findByRole('img', { name: 'Volume: C:' });
+  liveCapacity = within(capacity.getByLabelText('Latest measurements'));
+  expect(liveCapacity.getByText('Used capacity (%)').nextElementSibling).toHaveTextContent('50%');
   expect(within(volumeGraph.closest('figure')!).getByText('Avg 1.5 KiB · Min 1.5 KiB · Max 1.5 KiB')).toBeVisible();
-  expect(trends.getByText('Avg 75% · Min 75% · Max 75%')).toBeVisible();
-  await user.click(source);
-  await user.click(await screen.findByRole('option', { name: 'Disk: Disk 0' }));
-  expect(await trends.findByText('No readings for this metric source in the selected period.')).toBeVisible();
-  expect(trends.queryByRole('img', { name: 'Interface: Ethernet' })).not.toBeInTheDocument();
+  expect(capacity.getByText('Avg 75% · Min 75% · Max 75%')).toBeVisible();
+  expect(ethernetGraph).toBeVisible();
+  const disk = within(screen.getByRole('region', { name: 'Disk I/O' }));
+  expect(await disk.findByText('No readings for this metric source in the selected period.')).toBeVisible();
+
+  const process = within(screen.getByRole('region', { name: 'Process resources' }));
+  expect(await process.findByRole('img', { name: 'Host process count' })).toBeVisible();
+  expect(process.getByText('Avg 42 · Min 42 · Max 42')).toBeVisible();
+  await user.click(process.getByRole('combobox', { name: 'Process metric' }));
+  await user.click(await screen.findByRole('option', { name: 'Process: nginx' }));
+  expect(await process.findByRole('img', { name: 'Process CPU' })).toBeVisible();
+  expect(process.getByText('Avg 14% · Min 14% · Max 14%')).toBeVisible();
+  expect(process.getByText('Avg 1 KiB · Min 1 KiB · Max 1 KiB')).toBeVisible();
   expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=disk%3A0123456789abcdef`);
   expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=volume%3Atotal`);
   expect(requests).toContain(`GET /api${monitoringPath}?days=1&telemetry=volume%3A0123456789abcdef`);
 
   await user.click(screen.getByRole('combobox', { name: 'History range' }));
   await user.click(await screen.findByRole('option', { name: 'Last 7 days' }));
-  const volumesHeading = await screen.findByRole('heading', { name: 'Volume capacity' });
-  await waitFor(() => expect(volumesHeading.nextElementSibling).toHaveTextContent('No readings available.'));
-  expect(within(screen.getByRole('region', { name: 'Latest monitoring report' })).queryByText('Reported volume total')).not.toBeInTheDocument();
+  expect(await capacity.findByRole('img', { name: 'Volume: C:' })).toBeVisible();
+  expect(await capacity.findByText('No recent reading for this source.')).toBeVisible();
+  expect(capacity.queryByLabelText('Latest measurements')).not.toBeInTheDocument();
 });
 
 it('saves a scoped policy without fabricating an Agent acknowledgement', async () => {
   const user = userEvent.setup();
   const writes: unknown[] = [];
   let policy = monitorPolicy;
-  const data: MonitoringData = { windowEnd: monitorEnd, policy, live: null, historical: [], events: [] };
+  const data: MonitoringData = { ...monitorWindow, policy, live: null, historical: [], events: [] };
   await renderAgent({
     initial: state({ state: 'online', monitoringSupported: true, capabilities: { bind: false, configure: true, update: false, history: false } }),
     route: `${settings}?server=${id}`,
@@ -514,25 +582,23 @@ it('saves a scoped policy without fabricating an Agent acknowledgement', async (
       if (!new URL(request.url).pathname.endsWith(monitoringPath)) return;
       if (request.method === 'GET') return Response.json({ data: { ...data, policy } });
       writes.push({ body: await request.json(), key: request.headers.get('Idempotency-Key') });
-      policy = { revision: 4, processNames: ['nginx', 'db'], probeUrls: [monitorUrl], thresholds: { cpu: null, memory: 87.5, disk: 0 }, notify: true };
+      policy = { ...monitorPolicy, revision: 4, trackedResources: ['nginx', 'db'], thresholds: { cpu: null, memory: 87.5, disk: 0 }, notify: true };
       return Response.json({ data: policy });
     },
   });
-  const editor = within(await screen.findByRole('region', { name: 'Host monitoring policy' }));
-  const names = await editor.findByRole('textbox', { name: 'Process names' });
-  const probes = editor.getByRole('textbox', { name: 'HTTPS probe URLs' });
+  const editor = within(await screen.findByRole('region', { name: 'Resource alerts and process resource trends' }));
+  const names = await editor.findByRole('textbox', { name: 'Processes to chart for CPU and memory' });
+  expect(editor.getByRole('link', { name: 'Checks' })).toHaveAttribute('href', '/agents/checks');
+  expect(editor.queryByRole('textbox', { name: 'HTTPS probe URLs' })).not.toBeInTheDocument();
   const save = editor.getByRole('button', { name: 'Save monitoring policy' });
-  expect(names).toHaveValue('nginx\nworker');
+  expect(names).toHaveValue('');
   expect(save).toBeDisabled();
 
-  await user.clear(probes);
-  await user.type(probes, 'http://not-https.net');
+  await user.type(names, 'same{Enter}same');
   await user.click(save);
-  expect(await editor.findByText(/Enter up to 4 distinct public HTTPS URLs/u)).toBeVisible();
+  expect(await editor.findByText(/Enter up to 16 distinct names/u)).toBeVisible();
   expect(writes).toEqual([]);
 
-  await user.clear(probes);
-  await user.type(probes, monitorUrl);
   await user.clear(names);
   await user.type(names, 'nginx{Enter}db');
   await user.clear(editor.getByRole('textbox', { name: 'CPU usage' }));
@@ -546,7 +612,7 @@ it('saves a scoped policy without fabricating an Agent acknowledgement', async (
   expect(editor.queryByText('Reported by Agent')).not.toBeInTheDocument();
   expect(save).toBeDisabled();
   expect(writes).toEqual([{
-    body: { expectedRevision: 3, processNames: ['nginx', 'db'], probeUrls: [monitorUrl], thresholds: { cpu: null, memory: 87.5, disk: 0 }, notify: true },
+    body: { expectedRevision: 3, trackedResources: ['nginx', 'db'], thresholds: { cpu: null, memory: 87.5, disk: 0 }, notify: true },
     key: expect.stringMatching(/^\d{13}\.[0-9a-f-]+$/u),
   }]);
 });
@@ -558,7 +624,7 @@ it('does not request or show a monitoring editor for a visible Linux binding wit
   });
   const panel = within(await screen.findByRole('region', { name: 'Host Agent' }));
   expect(panel.getByText('Online')).toBeVisible();
-  expect(panel.queryByRole('region', { name: 'Host monitoring policy' })).not.toBeInTheDocument();
+  expect(panel.queryByRole('region', { name: 'Resource alerts and process resource trends' })).not.toBeInTheDocument();
   expect(requests.some((request) => request.includes(monitoringPath))).toBe(false);
 });
 
@@ -572,7 +638,7 @@ it('draws only the chosen resource metric and does not query a saved chart whose
     ] } });
     if (url.pathname.endsWith('/hostAgents/boundServers')) return Response.json({ data: [{ id, name: 'Bound Linux server', os: 'linux' }] });
     if (url.pathname.endsWith(monitoringPath)) return Response.json({ data: {
-      windowEnd: monitorEnd, policy: monitorPolicy, live: null, events: [], historical: [
+      ...monitorWindow, policy: monitorPolicy, live: null, events: [], historical: [
         { at: monitorEnd - 60_000, spanSeconds: 60, cpu: { avg: 23, min: 12, max: 43, count: 2 }, memory: { avg: 78, min: 70, max: 94, count: 2 }, disk: null },
       ],
     } });
@@ -585,7 +651,59 @@ it('draws only the chosen resource metric and does not query a saved chart whose
   expect(requests.filter((request) => request.includes('/monitoring?'))).toEqual([`GET /api${monitoringPath}?days=7`]);
 });
 
-it('pins accessible servers and uses their shortcuts to switch the health view', async () => {
+it('saves and reopens an expanded chart without dropping previously saved resource preferences', async () => {
+  const user = userEvent.setup();
+  const legacy = { id: otherId, serverId: id, metric: 'cpu', days: 7 };
+  const processKey = 'process:0123456789abcdef';
+  const choices = [{ key: processKey, name: 'nginx' }];
+  const writes: unknown[] = [];
+  const requests = await renderAgent({ initial: state(), route: '/agents/charts/new', signedIn: true, async respond(request) {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith('/users/me/preferences')) return Response.json({ data: { 'host-agents.charts': [legacy] } });
+    if (url.pathname.endsWith('/users/me/preferences/host-agents.charts') && request.method === 'PUT') {
+      writes.push((await request.json()).value);
+      return Response.json({ data: {} });
+    }
+    if (!url.pathname.endsWith(monitoringPath)) return;
+    const telemetry = url.searchParams.get('telemetry');
+    const points = telemetry === processKey ? [{ at: monitorEnd - 60_000, spanSeconds: 10, metrics: [
+      { avg: 4, min: 2, max: 7, count: 3 }, { avg: 1024, min: 1024, max: 1024, count: 3 },
+    ] }] : [];
+    return Response.json({ data: { ...monitorWindow, policy: monitorPolicy, live: null, historical: [], events: [], telemetryHistory: { choices, points } } });
+  } });
+  await screen.findByRole('dialog', { name: 'Add chart' });
+  const serverSelect = await screen.findByRole('combobox', { name: 'Server' });
+  await user.click(serverSelect);
+  await user.click(await screen.findByRole('option', { name: 'Linux A' }));
+  const form = within(await screen.findByRole('dialog', { name: 'Add chart' }));
+  await user.click(form.getByRole('combobox', { name: 'History range' }));
+  await user.click(await screen.findByRole('option', { name: 'Last 365 days' }));
+  await waitFor(() => expect(requests).toContain(`GET /api${monitoringPath}?days=365&telemetry=catalog`));
+  await user.click(form.getByRole('combobox', { name: 'Metric' }));
+  await user.click(await screen.findByRole('option', { name: 'Process: nginx' }));
+  await user.click(form.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add chart' })).not.toBeInTheDocument());
+  expect(await screen.findByText('Linux A · Process: nginx')).toBeVisible();
+  expect(await screen.findByText('Avg 4% · Min 2% · Max 7%')).toBeVisible();
+  expect(writes).toEqual([[legacy, { id: expect.any(String), serverId: id, metric: processKey, days: 365 }]]);
+  expect(requests).toContain(`GET /api${monitoringPath}?days=365&telemetry=process%3A0123456789abcdef`);
+  await user.click(screen.getByRole('button', { name: 'Chart actions for Linux A · Process: nginx' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Edit chart' }));
+  const editor = within(await screen.findByRole('dialog', { name: 'Edit chart' }));
+  expect(editor.getByRole('combobox', { name: 'Server' })).toHaveTextContent('Linux A');
+  expect(editor.getByRole('combobox', { name: 'History range' })).toHaveTextContent('Last 365 days');
+  await user.click(editor.getByRole('combobox', { name: 'Metric' }));
+  expect(await screen.findByRole('option', { name: 'Process: nginx', selected: true })).toBeVisible();
+});
+
+it('does not substitute another host when a selected server is unavailable', async () => {
+  const requests = await renderAgent({ initial: state(), route: `/agents/monitoring?server=${otherId}` });
+  expect(await screen.findByText(/This server has no accessible Agent binding/u)).toBeVisible();
+  expect(screen.getByRole('combobox', { name: 'Server' })).toBeEnabled();
+  expect(requests).not.toContain(`GET /api/${path}`);
+});
+
+it('pins accessible servers and preserves the selected host on the legacy health URL', async () => {
   const user = userEvent.setup();
   const hiddenId = 'ab8aacaa-4a5d-4893-8910-bbcae26c590d';
   const stored: string[][] = [];
@@ -602,6 +720,8 @@ it('pins accessible servers and uses their shortcuts to switch the health view',
     if (url.pathname.endsWith(`/hostAgents/${otherId}`)) return Response.json({ data: state({ serverId: otherId, os: 'windows', version: '2.0.2' }) });
   } });
 
+  expect(await screen.findByRole('heading', { name: 'Host monitoring', level: 1 })).toBeVisible();
+  expect(await screen.findByText('2.0.2')).toBeVisible();
   const pin = await screen.findByRole('button', { name: 'Pin Windows B' });
   await waitFor(() => expect(pin).toBeEnabled());
   await user.click(pin);

@@ -112,3 +112,27 @@ func TestAgentCheckProcessAbsenceRequiresCompleteEnumeration(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentCheckNetworkFastMinimumDoesNotChangeProcessMinimum(t *testing.T) {
+	assign := client.CheckAssignment{
+		ID: "26ee9999-3a4e-46cb-8b62-eaa45aeb71cd", Revision: 1,
+		IntervalSeconds: 10, TimeoutSeconds: 10,
+		Target: client.CheckTarget{Kind: "tcp", Host: "status.company.net", Port: 443},
+	}
+	if !validCheckAssignments([]client.CheckAssignment{assign}) {
+		t.Fatal("a 10-second TCP assignment was rejected")
+	}
+	assign.IntervalSeconds = 9
+	if validCheckAssignments([]client.CheckAssignment{assign}) {
+		t.Fatal("a 9-second TCP assignment was accepted")
+	}
+	assign.IntervalSeconds = 10
+	assign.Target = client.CheckTarget{Kind: "process", Name: "worker", Match: "commandName"}
+	if validCheckAssignments([]client.CheckAssignment{assign}) {
+		t.Fatal("process assignments must retain the 30-second minimum")
+	}
+	assign.IntervalSeconds = 30
+	if !validCheckAssignments([]client.CheckAssignment{assign}) {
+		t.Fatal("a legacy-name process assignment was rejected")
+	}
+}

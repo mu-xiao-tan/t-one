@@ -79,7 +79,8 @@ export function UpdateForm({ agent }: { readonly agent: HostAgent }) {
   const { t } = useTranslation();
   const id = useId();
   const [draft, setDraft] = useState<string>();
-  const save = useAgentMutation<{ version: string | null }>(agent.serverId, 'update');
+  const save = useAgentMutation<{ version: string | null } | { follow: true }>(agent.serverId, 'update');
+  const manuallyManaged = agent.manualUpdate ?? Boolean(agent.update && agent.update.waveId == null);
   const activeTarget = agent.update?.enabled ? agent.update.version : '';
   const input = draft ?? activeTarget;
   const version = input.trim();
@@ -89,17 +90,20 @@ export function UpdateForm({ agent }: { readonly agent: HostAgent }) {
   const error = mutationError(save.error, save.pending);
   usePageLeave(draft !== undefined && input !== activeTarget || Boolean(save.pending && save.attempt), save.busy);
 
-  async function submit(target: string | null) {
-    if (await save.run({ version: target })) setDraft(undefined);
+  async function submit(target: string | null | { follow: true }) {
+    if (await save.run(typeof target === 'object' && target !== null ? target : { version: target })) setDraft(undefined);
   }
 
   return (
     <form className='space-y-3 border-t pt-4' onSubmit={(event) => {
       event.preventDefault();
-      if (save.pending && save.attempt) void submit(save.attempt.input.version);
-      else if (valid && (version !== activeTarget || save.pending)) void submit(version);
+      if (save.pending && save.attempt) {
+        const input = save.attempt.input;
+        void submit('follow' in input ? input : input.version);
+      } else if (valid && (version !== activeTarget || !manuallyManaged || save.pending)) void submit(version);
     }}>
       <h4 className='text-sm font-semibold'>{t('hostAgents.update.title')}</h4>
+      <p className='text-sm text-muted-foreground'>{t(manuallyManaged ? 'hostAgents.update.manual' : 'hostAgents.update.follows')}</p>
       <Field data-invalid={invalid || undefined}>
         <FieldLabel htmlFor={id}>{t('hostAgents.update.version')}</FieldLabel>
         <Input id={id} type='text' maxLength={64} autoComplete='off' spellCheck={false} className='w-full sm:max-w-xs' value={input}
@@ -113,8 +117,9 @@ export function UpdateForm({ agent }: { readonly agent: HostAgent }) {
       <div className='flex flex-wrap gap-2'>
         {save.pending && save.attempt ? <PendingButton type='submit' size='sm' busy={save.busy}>{t('hostAgents.retrySubmission')}</PendingButton> : (
           <>
-            <PendingButton type='submit' size='sm' busy={save.busy && save.attempt?.input.version !== null} disabled={save.busy || !valid || version === activeTarget && !save.pending}>{t('hostAgents.update.assign')}</PendingButton>
-            {agent.update?.enabled || save.pending ? <PendingButton type='button' size='sm' variant='outline' busy={save.busy && save.attempt?.input.version === null} disabled={save.busy} onClick={() => void submit(null)}>{t('hostAgents.update.pause')}</PendingButton> : null}
+            <PendingButton type='submit' size='sm' busy={save.busy} disabled={save.busy || !valid || version === activeTarget && manuallyManaged && !save.pending}>{t('hostAgents.update.assign')}</PendingButton>
+            {agent.update?.enabled || save.pending ? <Button type='button' size='sm' variant='outline' disabled={save.busy} onClick={() => void submit(null)}>{t('hostAgents.update.pause')}</Button> : null}
+            {manuallyManaged ? <Button type='button' size='sm' variant='outline' disabled={save.busy} onClick={() => void submit({ follow: true })}>{t('hostAgents.update.follow')}</Button> : null}
           </>
         )}
       </div>

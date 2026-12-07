@@ -66,7 +66,7 @@ function DetailsBody({ kind, record }: { readonly kind: InventoryKind; readonly 
   );
 }
 
-const serverTabs = ['basic', 'access', 'billing', 'relations', 'config', 'maintenance', 'agent', 'monitoring'] as const satisfies readonly (InventoryFieldGroupId | 'maintenance' | 'agent' | 'monitoring')[];
+const serverTabs = ['basic', 'access', 'billing', 'relations', 'config', 'maintenance', 'agent'] as const satisfies readonly (InventoryFieldGroupId | 'maintenance')[];
 type ServerTab = (typeof serverTabs)[number];
 
 function ServerDetails({ record, title, canRecordMaintenance }: {
@@ -76,6 +76,7 @@ function ServerDetails({ record, title, canRecordMaintenance }: {
 }) {
   const { t } = useTranslation();
   const related = useServerResourceAccess();
+  const monitoringPage = useCan({ resource: { type: 'page', id: inventoryResource('servers') }, action: 'access' });
   const canViewMaintenance = Object.hasOwn(record, 'notes');
   const route = `/${inventoryRoutes.servers}/:id`;
   const maintenanceChild = useMatch(`${route}/maintenance`);
@@ -90,7 +91,7 @@ function ServerDetails({ record, title, canRecordMaintenance }: {
     const group = groups.find((entry) => entry.id === id);
     const available = group || (id === 'basic' && record.updatedAt) ||
       (id === 'relations' && (related.deployments || related.dockers)) ||
-      (id === 'maintenance' && canViewMaintenance) || id === 'agent' || id === 'monitoring';
+      (id === 'maintenance' && canViewMaintenance) || id === 'agent';
     return available ? [{ id, fields: group?.fields }] : [];
   });
   const active = tabs.find(({ id }) => id === selected)?.id ?? tabs[0]?.id;
@@ -101,7 +102,7 @@ function ServerDetails({ record, title, canRecordMaintenance }: {
       <TabsList aria-label={title} className='max-w-full flex-wrap justify-start gap-1 group-data-horizontal/tabs:h-auto'>
         {tabs.map(({ id }) => (
           <TabsTrigger key={id} value={id} type='button' className='h-auto min-h-8 max-w-full flex-none px-2.5 whitespace-normal wrap-anywhere'>
-            {id === 'access' || id === 'maintenance' || id === 'agent' || id === 'monitoring' ? t(`inventory.servers.detailTabs.${id}`) : t(`inventory.editor.tabs.${id}`)}
+            {id === 'access' || id === 'maintenance' ? t(`inventory.servers.detailTabs.${id}`) : t(`inventory.editor.tabs.${id}`)}
           </TabsTrigger>
         ))}
       </TabsList>
@@ -114,7 +115,13 @@ function ServerDetails({ record, title, canRecordMaintenance }: {
             {id === 'basic' ? <UpdatedAt value={record.updatedAt} /> : null}
             {id === 'relations' ? <ServerResources id={record.id} access={related} /> : null}
             {id === 'maintenance' ? <ServerMaintenance id={record.id} canViewMaintenance={canViewMaintenance} canEdit={canRecordMaintenance} /> : null}
-            {id === 'monitoring' ? <AgentPanel serverId={record.id} section='monitoring' /> : null}
+            {id === 'agent' && monitoringPage.can ? (
+              <div>
+                <RecordLink className='text-sm' to={`/agents/monitoring?${new URLSearchParams({ server: record.id })}`}>
+                  {t('inventory.servers.openMonitoring')}
+                </RecordLink>
+              </div>
+            ) : null}
           </> : null}
         </TabsContent>
       ))}

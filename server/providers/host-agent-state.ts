@@ -36,6 +36,7 @@ export type Target = RepositoryRecord & {
   updateId: string | null;
   revision: number;
   intervalSeconds: number | null;
+  manualUpdate: boolean | null;
   mutationVersion: number;
 };
 
@@ -81,6 +82,7 @@ export type Heartbeat = {
   appliedRevision: number;
   intervalSeconds: number;
   previewUpdates?: boolean;
+  monitoringSeconds?: true;
   inventoryProfile?: InventoryProfile;
   resourceSnapshot?: {
     cpuPercent: number | null;
@@ -93,7 +95,7 @@ export type ResultReport = { id: string; version: string; status: DeviceResult; 
 
 export const states = ['unbound', 'pending', 'online', 'offline', 'revoked'] as const;
 export type Summary = { state: (typeof states)[number]; version: string | null; lastSeen: string | null; previewUpdates: boolean };
-export type AuditAction = 'invite' | 'enroll' | 'revoke' | 'replaceInvite' | 'configure' | 'assign' | 'pause' | DeviceResult;
+export type AuditAction = 'invite' | 'enroll' | 'revoke' | 'replaceInvite' | 'configure' | 'assign' | 'pause' | 'follow' | DeviceResult;
 export type Audit = RepositoryRecord & {
   id: string | number | bigint;
   serverId: string;

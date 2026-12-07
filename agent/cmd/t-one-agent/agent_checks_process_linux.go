@@ -9,15 +9,25 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type checkProcessScanner struct{}
 
-func (checkProcessScanner) present(ctx context.Context, name string) (found, complete bool) {
+func (checkProcessScanner) present(ctx context.Context, name string, commandName bool) (found, complete bool) {
+	if commandName {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		return linuxProcessPresence(ctx, "/proc", name, true)
+	}
 	return linuxExecutablePresence(ctx, "/proc", name)
 }
 
 func linuxExecutablePresence(ctx context.Context, root, name string) (found, complete bool) {
+	return linuxProcessPresence(ctx, root, name, false)
+}
+
+func linuxProcessPresence(ctx context.Context, root, name string, commandName bool) (found, complete bool) {
 	complete = procMountVisible(filepath.Join(root, "self/mountinfo"), root)
 	dir, err := os.Open(root)
 	if err != nil {
@@ -41,6 +51,27 @@ func linuxExecutablePresence(ctx context.Context, root, name string) (found, com
 				continue
 			}
 			proc := filepath.Join(root, entry)
+			if commandName {
+				// Preserve the legacy comm-based result, including its truncation and zombie handling.
+				stat, err := os.Open(filepath.Join(proc, "stat"))
+				if err != nil {
+					complete = complete && errors.Is(err, os.ErrNotExist)
+					continue
+				}
+				n, err := stat.Read(buf[:])
+				stat.Close()
+				if err != nil || n == len(buf) {
+					complete = complete && errors.Is(err, os.ErrNotExist)
+					continue
+				}
+				reading, ok := parseProcessStat(buf[:n], pid, pageSize)
+				if !ok {
+					complete = false
+				} else if reading.state != 'Z' && reading.state != 'X' && reading.state != 'x' && string(reading.name) == name {
+					found = true
+				}
+				continue
+			}
 			// Linux 的 comm 可修改且会截断；比较实际可执行文件的 basename，不读取命令行。
 			exe, err := os.Readlink(filepath.Join(proc, "exe"))
 			if err == nil {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ func (app application) runAgentChecks(ctx context.Context, id identity) {
 	type worker struct {
 		assignment client.CheckAssignment
 		stop       context.CancelFunc
+		done       chan struct{}
 	}
 	workers := make(map[string]worker)
 	var running sync.WaitGroup
@@ -44,16 +46,19 @@ func (app application) runAgentChecks(ctx context.Context, id identity) {
 			nextRefresh = 30 * time.Second
 		}
 		for key, current := range workers {
-			keep := false
-			for _, assignment := range assignments {
-				if assignment == current.assignment {
-					keep = true
-					break
-				}
+			if current.stop != nil && slices.Contains(assignments, current.assignment) {
+				continue
 			}
-			if !keep {
+			if current.stop != nil {
 				current.stop()
+				current.stop = nil
+				workers[key] = current
+			}
+			// Do not start a replacement until the canceled probe has actually returned.
+			select {
+			case <-current.done:
 				delete(workers, key)
+			default:
 			}
 		}
 		for _, assignment := range assignments {
@@ -61,8 +66,12 @@ func (app application) runAgentChecks(ctx context.Context, id identity) {
 				continue
 			}
 			checkCtx, stopCheck := context.WithCancel(workerCtx)
-			workers[assignment.ID] = worker{assignment: assignment, stop: stopCheck}
-			running.Go(func() { app.pollCheck(checkCtx, id, assignment) })
+			done := make(chan struct{})
+			workers[assignment.ID] = worker{assignment: assignment, stop: stopCheck, done: done}
+			running.Go(func() {
+				defer close(done)
+				app.pollCheck(checkCtx, id, assignment)
+			})
 		}
 		timer.Reset(nextRefresh)
 	}
@@ -70,6 +79,10 @@ func (app application) runAgentChecks(ctx context.Context, id identity) {
 
 func (app application) pollCheck(ctx context.Context, id identity, check client.CheckAssignment) {
 	dialer := net.Dialer{}
+	if check.Target.LegacyAuthority != "" {
+		// Old HTTPS monitoring also limited each address attempt to half of its timeout.
+		dialer.Timeout = probeTimeout / 2
+	}
 	network := probeNetwork{lookup: probeResolver.LookupNetIP, dial: dialer.DialContext}
 	var scanner checkProcessScanner
 	timer := time.NewTimer(0)
@@ -88,7 +101,7 @@ func (app application) pollCheck(ctx context.Context, id identity, check client.
 		var outcome string
 		var status int
 		if check.Target.Kind == "process" {
-			found, complete := scanner.present(checkCtx, check.Target.Name)
+			found, complete := scanner.present(checkCtx, check.Target.Name, check.Target.Match == "commandName")
 			outcome = "incomplete"
 			if checkCtx.Err() == nil {
 				outcome = checkProcessOutcome(found, complete)
@@ -123,8 +136,12 @@ func checkProcessOutcome(found, complete bool) string {
 
 func validCheckAssignments(assignments []client.CheckAssignment) bool {
 	for i, assignment := range assignments {
+		minimum := 10
+		if assignment.Target.Kind == "process" {
+			minimum = 30
+		}
 		if !checkUUID(assignment.ID) || assignment.Revision < 1 || assignment.Revision > 2_147_483_647 ||
-			assignment.IntervalSeconds < 30 || assignment.IntervalSeconds > 3600 || assignment.TimeoutSeconds < 1 || assignment.TimeoutSeconds > 10 ||
+			assignment.IntervalSeconds < minimum || assignment.IntervalSeconds > 3600 || assignment.TimeoutSeconds < 1 || assignment.TimeoutSeconds > 10 ||
 			!validCheckTarget(assignment.Target) {
 			return false
 		}
@@ -143,9 +160,12 @@ func validCheckTarget(target client.CheckTarget) bool {
 		name := target.Name
 		return name != "" && name != "." && name != ".." && len(name) <= 64 && utf8.ValidString(name) &&
 			strings.TrimSpace(name) == name && !strings.ContainsAny(name, `\/:*?`) && strings.IndexFunc(name, unicode.IsControl) < 0 &&
-			target.Port == 0 && target.Host == "" && target.Path == "" && target.Scheme == "" && target.StatusMin == 0 && target.StatusMax == 0
+			(target.Match == "" || target.Match == "commandName") &&
+			target.LegacyAuthority == "" && target.Port == 0 && target.Host == "" && target.Path == "" && target.Scheme == "" && target.StatusMin == 0 && target.StatusMax == 0
 	case "http", "tcp":
-		return validNetworkCheck(target)
+		return target.Match == "" && validNetworkCheck(target) &&
+			(target.LegacyAuthority == "" || target.Kind == "http" && target.Scheme == "https" && target.Port == 443 &&
+				(strings.EqualFold(target.LegacyAuthority, target.Host) || strings.EqualFold(target.LegacyAuthority, target.Host+":443")))
 	}
 	return false
 }

@@ -2,13 +2,13 @@ import { useTranslation } from '@nocobase/i18n/client';
 import { useState } from 'react';
 import { useParams } from 'react-router';
 import { RouteDrawer } from '#components/route-drawer';
-import { AgentPaging } from '../host-agents/history.js';
-import { AgentStamp } from '../host-agents/status.js';
-import { BoundServerSelect } from '../host-agents/workspace.js';
 import { AccessFeedback, OverlayCancel, ReadFeedback } from '../inventory/feedback.js';
 import { useInventoryAccess } from '../inventory/model.js';
-import { checkPageSize, checkPath, pagedCheckPath, targetLabel, useCheckRead, type Check, type CheckList, type Observation, type WithData } from './model.js';
+import { CheckHistory } from './history.js';
+import { checkPath, targetLabel, useCheckRead, type Check, type WithData } from './model.js';
+import { CheckRecipientActions } from './recipient-actions.js';
 import { CheckBadge } from './status.js';
+import { CheckTrendAgentSelect, CheckTrendHistory } from './trend.js';
 
 export default function AgentCheckDetail() {
   const { t } = useTranslation();
@@ -30,6 +30,7 @@ function CheckDetails({ record }: { readonly record: Check }) {
   const { t } = useTranslation();
   const [chosen, setChosen] = useState<string>();
   const selected = record.recipients.find(({ id }) => id === chosen) ?? record.recipients[0];
+  const historyPath = selected ? `${checkPath(record.id)}/agents/${encodeURIComponent(selected.id)}` : undefined;
   return <div className='space-y-5'>
     <section className='space-y-2'>
       <div className='flex flex-wrap items-center gap-2'><CheckBadge status={record.status} /><span className='text-sm'>{t(`agentChecks.kind.${record.target.kind}`)}</span></div>
@@ -49,35 +50,12 @@ function CheckDetails({ record }: { readonly record: Check }) {
         </li>)}
       </ul>
     </section>
-    {selected ? <section className='space-y-3'>
+    {selected && historyPath ? <section className='space-y-3'>
       <h3 className='text-sm font-semibold'>{t('agentChecks.history')}</h3>
-      <BoundServerSelect servers={record.recipients} value={selected.id} onValueChange={setChosen} />
-      <CheckHistory key={selected.id} checkId={record.id} serverId={selected.id} />
+      <CheckTrendAgentSelect agents={record.recipients} value={selected.id} onChange={setChosen} />
+      <CheckTrendHistory path={historyPath} />
+      <CheckRecipientActions key={`actions/${selected.id}`} path={historyPath} recipient={selected} revision={record.revision} />
+      <CheckHistory key={selected.id} path={historyPath} />
     </section> : null}
   </div>;
-}
-
-function CheckHistory({ checkId, serverId }: { readonly checkId: string; readonly serverId: string }) {
-  const { t } = useTranslation();
-  const [page, setPage] = useState(1);
-  const path = pagedCheckPath(`${checkPath(checkId)}/agents/${encodeURIComponent(serverId)}/history`, page);
-  const read = useCheckRead<CheckList<Observation>>(path, true, page === 1);
-  if (read.error || !read.data) return <ReadFeedback error={read.error} retry={read.reload} identity={path} />;
-  const { data: rows, meta } = read.data;
-  return <>
-    {rows.length ? <ul className='divide-y rounded-md border'>
-      {rows.map((row) => <li className='space-y-1 p-3 text-sm' key={row.id}>
-        <div className='flex flex-wrap items-center justify-between gap-2'>
-          <CheckBadge status={row.status} /><span className='text-muted-foreground'><AgentStamp value={row.receivedAt} /></span>
-        </div>
-        <div className='flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground'>
-          <span>{t(`agentChecks.outcome.${row.outcome}`)}</span>
-          <span className='tabular-nums'>{t('agentChecks.latency', { count: row.durationMs })}</span>
-          {row.httpStatus !== null ? <span>{t('agentChecks.httpStatus', { code: row.httpStatus })}</span> : null}
-          <span>{t('agentChecks.revision', { revision: row.revision })}</span>
-        </div>
-      </li>)}
-    </ul> : <p className='text-sm text-muted-foreground'>{t('agentChecks.noHistory')}</p>}
-    {page > 1 || meta.total > checkPageSize ? <AgentPaging page={page} pageSize={checkPageSize} total={meta.total} busy={read.loading} onPage={setPage} /> : null}
-  </>;
 }

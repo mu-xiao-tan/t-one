@@ -17,6 +17,7 @@ import {
   checkApi, checkPageSize, checkRoot, pagedCheckPath, targetLabel, useCheckRead, useConfigureChecks,
   type Candidate, type Check, type CheckList, type WithData,
 } from './model.js';
+import { CheckTrendOverview } from './trend.js';
 
 export default function AgentChecksPage() {
   const { t } = useTranslation();
@@ -50,18 +51,21 @@ export default function AgentChecksPage() {
         <Button nativeButton={false} render={<Link to={location('new')} />}><Plus aria-hidden='true' />{t('agentChecks.new')}</Button>
       ) : undefined} />
       {!view.can ? <AccessFeedback access={view} /> : read.error || !read.data ? <ReadFeedback error={read.error} retry={read.reload} /> : (
-        <DataTable columns={columns} data={read.data.data} getRowId={({ id }) => id} manualPagination paginationState={state}
-          rowCount={read.data.meta.total} pageSizeOptions={[checkPageSize]} showSelectedCount={false} emptyMessage={t('agentChecks.empty')} pinActions
-          onPaginationChange={(updater) => {
-            const next = typeof updater === 'function' ? updater(state) : updater;
-            setSearch((old) => { const query = new URLSearchParams(old); query.set('page', String(next.pageIndex + 1)); return query; });
-          }} renderCard={({ original }, card) => (
-            <div className='min-w-0 space-y-2'>
-              <div className='flex items-start justify-between gap-2'><RecordLink className='wrap-anywhere' to={location(original.id)}>{original.label}</RecordLink>{card.actions}</div>
-              <p className='font-mono text-xs wrap-anywhere'>{targetLabel(original.target)}</p>
-              <div className='flex flex-wrap items-center gap-2 text-xs'><CheckBadge status={original.status} />{t('agentChecks.visibleAgentCount', { count: original.recipients.length })}</div>
-            </div>
-          )} />
+        <>
+          <CheckTrendOverview checks={read.data.data} />
+          <DataTable columns={columns} data={read.data.data} getRowId={({ id }) => id} manualPagination paginationState={state}
+            rowCount={read.data.meta.total} pageSizeOptions={[checkPageSize]} showSelectedCount={false} emptyMessage={t('agentChecks.empty')} pinActions
+            onPaginationChange={(updater) => {
+              const next = typeof updater === 'function' ? updater(state) : updater;
+              setSearch((old) => { const query = new URLSearchParams(old); query.set('page', String(next.pageIndex + 1)); return query; });
+            }} renderCard={({ original }, card) => (
+              <div className='min-w-0 space-y-2'>
+                <div className='flex items-start justify-between gap-2'><RecordLink className='wrap-anywhere' to={location(original.id)}>{original.label}</RecordLink>{card.actions}</div>
+                <p className='font-mono text-xs wrap-anywhere'>{targetLabel(original.target)}</p>
+                <div className='flex flex-wrap items-center gap-2 text-xs'><CheckBadge status={original.status} />{t('agentChecks.visibleAgentCount', { count: original.recipients.length })}</div>
+              </div>
+            )} />
+        </>
       )}
       {view.can && configure.can && targets.error ? <ReadFeedback error={targets.error} retry={targets.reload} /> : null}
       {view.can && configure.can && targets.data?.data.length === 0 && !targets.error ? <p className='text-sm text-muted-foreground'>{t('agentChecks.noTargets')}</p> : null}

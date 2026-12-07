@@ -1,12 +1,17 @@
 import type { DatabaseConnection, RepositoryRecord } from '@nocobase/db';
+import { hostVolumeTotalKey } from '../../shared/host-volume-capacity.js';
+import type { MonitoringRetention } from '../../shared/monitoring-retention.js';
+import type { MonitoringWindow } from '../../shared/monitoring-window.js';
 import {
   defaultMonitoringPolicy, monitoringDay, monitoringFreshMs, monitoringMinute, monitoringTelemetryVersion,
   type MonitoringBatch, type MonitoringInput, type MonitoringLive, type MonitoringPolicy, type MonitoringTelemetry,
 } from '../routes/host-agent-monitoring-schemas.js';
 import { recordMonitoringAlerts } from './host-agent-monitor-alerts.js';
+import { readAgentDefaults } from './host-agent-defaults.js';
 import { syncAgentInventoryVolumes } from './host-agent-inventory.js';
 import { monitoringHistory, storeMonitoringSamples } from './host-agent-monitor-history.js';
 import { monitoringTelemetryHistory } from './host-agent-telemetry-history.js';
+import { coreMonitoringKey, enableSecondsMonitoring, readSecondsSeries, secondsCatalog, storeSecondsMonitoring } from './host-agent-monitoring-tiers.js';
 import { agentError, digest, maxConfigRevision, type Binding } from './host-agent-state.js';
 
 const policies = 'infraHostMonitorPolicies';
@@ -17,20 +22,29 @@ type PolicyRow = RepositoryRecord & MonitoringPolicy & { serverId: string };
 type LiveRow = RepositoryRecord & { bindingId: string; serverId: string; at: number; receivedAt: number; revision: number; observation: MonitoringLive };
 type EventRow = { id: string; key: string; at: number | string; state: 'fault' | 'recovered' };
 
-export async function monitoringPolicyFor(tx: DatabaseConnection, serverId: string): Promise<MonitoringPolicy> {
+export async function monitoringPolicyFor(tx: DatabaseConnection, serverId: string, seconds = false, bindingId?: string): Promise<MonitoringPolicy> {
   const row = await tx.repository<PolicyRow>(policies).findOne({ filter: { serverId } });
-  if (!row) return { ...defaultMonitoringPolicy, telemetryVersion: monitoringTelemetryVersion };
-  const { revision, processNames, probeUrls, thresholds, notify } = row;
-  return { revision, processNames, probeUrls, thresholds, notify, telemetryVersion: monitoringTelemetryVersion };
+  const { revision, processNames, probeUrls, thresholds, notify, trackedResources } = row ?? defaultMonitoringPolicy;
+  const policy: MonitoringPolicy = { revision, processNames, probeUrls, thresholds, notify, telemetryVersion: monitoringTelemetryVersion };
+  if (!seconds) return policy;
+  const { hostRetention } = await readAgentDefaults(tx);
+  if (bindingId) await enableSecondsMonitoring(tx, bindingId);
+  return { ...policy, sampleIntervalSeconds: hostRetention[0].bucketSeconds, trackedResources: trackedResources ?? [] };
 }
 
 export async function setMonitoringPolicy(tx: DatabaseConnection, serverId: string, input: MonitoringInput) {
   const { expectedRevision, ...options } = input;
-  const previous = await monitoringPolicyFor(tx, serverId);
-  if (previous.revision !== expectedRevision) throw agentError('ABORTED', 'HOST_AGENT_MONITORING_CONFIG_CHANGED', 'The monitoring policy changed; reload before saving.');
-  if (Object.entries(options).every(([key, value]) => JSON.stringify(value) === JSON.stringify(previous[key as keyof MonitoringPolicy]))) return previous;
-  if (previous.revision === maxConfigRevision) throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_CONFIG_LIMIT', 'No further revisions can be created.');
-  const policy = { ...options, revision: previous.revision + 1 };
+  const current = await tx.repository<PolicyRow>(policies).findOne({ filter: { serverId } }) ?? defaultMonitoringPolicy;
+  const revision = current.revision;
+  const trackedResources = options.trackedResources ?? current.trackedResources ?? [];
+  if (revision !== expectedRevision) throw agentError('ABORTED', 'HOST_AGENT_MONITORING_CONFIG_CHANGED', 'The monitoring policy changed; reload before saving.');
+  const { processNames, probeUrls, thresholds, notify } = current;
+  const previous: MonitoringPolicy = { revision, processNames, probeUrls, thresholds, notify, trackedResources: current.trackedResources ?? [] };
+  if (Object.entries(options).every(([key, value]) => JSON.stringify(value) === JSON.stringify(previous[key as keyof MonitoringPolicy]))) {
+    return { ...previous, telemetryVersion: monitoringTelemetryVersion };
+  }
+  if (revision === maxConfigRevision) throw agentError('FAILED_PRECONDITION', 'HOST_AGENT_CONFIG_LIMIT', 'No further revisions can be created.');
+  const policy = { ...options, revision: revision + 1, trackedResources };
   await tx.repository<PolicyRow>(policies).upsertOne({ filter: { serverId }, create: { serverId, ...policy }, update: policy });
   return { ...policy, telemetryVersion: monitoringTelemetryVersion };
 }
@@ -63,8 +77,13 @@ export async function storeMonitoring(tx: DatabaseConnection, binding: Pick<Bind
   // Windows 没有 Linux 负载均值，不能把其 CPU 用量解释成负载。
   const normalize = <T extends { telemetry?: MonitoringTelemetry }>(row: T): T =>
     binding.os === 'windows' && row.telemetry?.load ? { ...row, telemetry: { ...row.telemetry, load: null } } : row;
-  await storeMonitoringSamples(tx, serverId, bindingId, binding.os === 'windows' ? batch.samples.map(normalize) : batch.samples, now);
-  const live = batch.live;
+  if ('format' in batch) {
+    const [{ hostRetention }, policy] = await Promise.all([readAgentDefaults(tx),
+      tx.repository<PolicyRow>(policies).findOne({ filter: { serverId }, select: (s) => s.fields('trackedResources') })]);
+    await storeSecondsMonitoring(tx, bindingId, binding.os === 'windows' ? batch.samples.map(normalize) : batch.samples,
+      policy?.trackedResources ?? [], hostRetention, now);
+  } else await storeMonitoringSamples(tx, serverId, bindingId, binding.os === 'windows' ? batch.samples.map(normalize) : batch.samples, now);
+  const live = 'live' in batch ? batch.live : undefined;
   if (live && live.at <= now + monitoringMinute && live.at > now - monitoringFreshMs) {
     const policy = await monitoringPolicyFor(tx, serverId);
     if (live.revision === policy.revision) {
@@ -84,22 +103,63 @@ export async function storeMonitoring(tx: DatabaseConnection, binding: Pick<Bind
   await tx.query.insertInto(batches).values({ bindingId, serverId, id: batch.id, digest: checksum, at: now }).execute();
 }
 
-export async function readMonitoring(tx: DatabaseConnection, serverId: string, binding: Pick<Binding, 'id' | 'status' | 'os'> | undefined, days: number, now: number, telemetry?: string) {
+async function combinedMonitoringHistory(tx: DatabaseConnection, serverId: string, bindingId: string, start: number, end: number, width: number) {
+  const [modern, legacy] = await Promise.all([readSecondsSeries(tx, bindingId, coreMonitoringKey, start, end, width),
+    monitoringHistory(tx, serverId, bindingId, start, end)]);
+  return [...legacy.filter((point) => modern.first === undefined || point.at + point.spanSeconds * 1_000 <= modern.first),
+    ...modern.points.map(({ at, spanSeconds, metrics }) => ({ at, spanSeconds, cpu: metrics[0], memory: metrics[1], disk: metrics[2] }))];
+}
+
+async function combinedTelemetryHistory(tx: DatabaseConnection, bindingId: string, start: number, end: number, key: string, width: number) {
+  const legacy = await monitoringTelemetryHistory(tx, bindingId, start, end, key);
+  if (key === 'catalog') {
+    const recent = await secondsCatalog(tx, bindingId, start, end);
+    if (!recent.length) return legacy;
+    const choices = new Map(legacy.choices.map(({ key, name }) => [key, { key, name, at: 0 }]));
+    for (const { key, label, at } of recent) {
+      if ((choices.get(key)?.at ?? 0) <= Number(at)) choices.set(key, { key, name: label, at: Number(at) });
+    }
+    const entries = [...choices.values()].sort((a, b) => b.at - a.at || a.key.localeCompare(b.key));
+    const processes = entries.filter(({ key }) => key.startsWith('process:')).slice(0, 16);
+    const total = choices.get(hostVolumeTotalKey);
+    const count = choices.get('processCount');
+    return { choices: [...entries.filter(({ key }) => !key.startsWith('process:') && key !== 'processCount' && key !== hostVolumeTotalKey).slice(0, 25),
+      ...(total ? [total] : []), ...(count ? [count] : []), ...processes].map(({ key, name }) => ({ key, name })), points: [] };
+  }
+  const modern = await readSecondsSeries(tx, bindingId, key, start, end, width);
+  if (!modern.points.length) return legacy;
+  return { choices: modern.label ? [{ key, name: modern.label }] : [],
+    points: [...legacy.points.filter((point) => modern.first === undefined || point.at + point.spanSeconds * 1_000 <= modern.first), ...modern.points] };
+}
+
+function chartWidth(tiers: MonitoringRetention, duration: number) {
+  if (duration <= monitoringDay) return tiers[0].bucketSeconds;
+  const seconds = duration / 1_000;
+  return (tiers.find((tier) => tier.maxAgeSeconds >= seconds) ?? tiers[tiers.length - 1]).bucketSeconds;
+}
+
+export async function readMonitoring(tx: DatabaseConnection, serverId: string, binding: Pick<Binding, 'id' | 'status' | 'os'> | undefined, window: MonitoringWindow, now: number, telemetry?: string) {
+  const { windowStart: start, windowEnd: end } = window;
   const bindingId = binding?.id ?? null;
+  const width = bindingId ? chartWidth((await readAgentDefaults(tx)).hostRetention, end - start) : 60;
   const [policy, observation, historical, occurrences, telemetryHistory] = await Promise.all([
-    monitoringPolicyFor(tx, serverId),
+    tx.repository<PolicyRow>(policies).findOne({ filter: { serverId } }).then((row) => {
+      const { revision, processNames, probeUrls, thresholds, notify, trackedResources } = row ?? defaultMonitoringPolicy;
+      return { revision, processNames, probeUrls, thresholds, notify, telemetryVersion: monitoringTelemetryVersion,
+        ...(trackedResources?.length ? { trackedResources } : {}) };
+    }),
     binding?.status === 'active' && binding.os
       ? tx.repository<LiveRow>(liveRows).findOne({ filter: { bindingId: binding.id } }) : undefined,
-    monitoringHistory(tx, serverId, bindingId, days, now),
+    bindingId ? combinedMonitoringHistory(tx, serverId, bindingId, start, end, width) : [],
     bindingId ? tx.query.selectFrom(events).select(['id', 'key', 'state', 'at']).where('serverId', '=', serverId)
-      .where('bindingId', '=', bindingId).where('at', '>=', now - days * monitoringDay).orderBy('at', 'desc').orderBy('id', 'desc').limit(100).execute<EventRow>() : [],
-    telemetry ? monitoringTelemetryHistory(tx, bindingId, days, now, telemetry) : undefined,
+      .where('bindingId', '=', bindingId).where('at', '>=', start).where('at', '<=', end).orderBy('at', 'desc').orderBy('id', 'desc').limit(100).execute<EventRow>() : [],
+    telemetry ? (bindingId ? combinedTelemetryHistory(tx, bindingId, start, end, telemetry, width) : { choices: [], points: [] }) : undefined,
   ]);
   const live = observation ? {
     ...observation.observation, receivedAt: Number(observation.receivedAt),
     stale: observation.revision !== policy.revision || now - Number(observation.receivedAt) >= monitoringFreshMs ||
       now - Number(observation.at) >= monitoringFreshMs,
   } : null;
-  return { policy, windowEnd: now, live, historical, events: occurrences.map((event) => ({ ...event, at: Number(event.at) })),
+  return { policy, ...window, serverNow: now, live, historical, events: occurrences.map((event) => ({ ...event, at: Number(event.at) })),
     ...(telemetryHistory && { telemetryHistory }), ...(binding?.os === 'linux' || binding?.os === 'windows' ? { os: binding.os } : {}) };
 }

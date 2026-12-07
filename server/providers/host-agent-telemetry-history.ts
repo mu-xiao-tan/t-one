@@ -7,20 +7,20 @@ const rollups = 'infraHostTelemetryRollups';
 const tenMinutes = 10 * monitoringMinute;
 const catalogLimit = monitoringTelemetryChoiceLimit - 1;
 
-type Values = (number | null)[];
+export type Values = (number | null)[];
 type Aggregate = { sum: number; min: number; max: number; count: number };
-type Metrics = (Aggregate | null)[];
+export type Metrics = (Aggregate | null)[];
 type DimensionRow = RepositoryRecord & { serverId: string; bindingId: string; key: string; label: string; at: number };
 type SampleRow = DimensionRow & { values: Values };
 type RollupRow = DimensionRow & { metrics: Metrics; labelAt: number };
 
-function* readings(telemetry: MonitoringTelemetry) {
+export function* telemetryReadings(telemetry: MonitoringTelemetry) {
   if (telemetry.load) {
     const { one, five, fifteen } = telemetry.load;
     yield { key: 'load', label: 'load', values: [one, five, fifteen] satisfies Values };
   }
   const volumeTotal = sumHostVolumes(telemetry.volumes);
-  // 按同一分钟的卷采样合计，不能用各卷汇总桶的极值或百分比倒推。
+  // 同一采样时刻的卷采样合计，不能用各卷汇总桶的极值或百分比倒推。
   if (volumeTotal) {
     const { usedBytes, totalBytes } = volumeTotal;
     yield { key: hostVolumeTotalKey, label: hostVolumeTotalKey, values: [100 * usedBytes / totalBytes, usedBytes, totalBytes] satisfies Values };
@@ -36,9 +36,9 @@ function* readings(telemetry: MonitoringTelemetry) {
   }
 }
 
-const emptyMetrics = (): Metrics => [null, null, null, null, null, null];
+export const emptyMetrics = (): Metrics => [null, null, null, null, null, null];
 
-function presentMetrics(metrics: Metrics) {
+export function presentMetrics(metrics: Metrics) {
   return metrics.map((value) => value && { avg: value.sum / value.count, min: value.min, max: value.max, count: value.count });
 }
 
@@ -51,7 +51,7 @@ export async function storeMonitoringTelemetry(tx: DatabaseConnection, serverId:
   const rows: SampleRow[] = [];
   for (const { at, telemetry } of eligible) {
     if (!telemetry || existing.has(at)) continue;
-    for (const reading of readings(telemetry)) rows.push({ ...reading, at, bindingId, serverId });
+    for (const reading of telemetryReadings(telemetry)) rows.push({ ...reading, at, bindingId, serverId });
   }
   // 兼容 SQLite 的参数上限；Repository 统一处理各方言的 JSON 编码。
   for (let i = 0; i < rows.length; i += 100) {
@@ -60,7 +60,7 @@ export async function storeMonitoringTelemetry(tx: DatabaseConnection, serverId:
   }
 }
 
-function add(metrics: Metrics, values: Values) {
+export function addTelemetry(metrics: Metrics, values: Values) {
   values.forEach((value, index) => {
     if (value === null) return;
     const prior = metrics[index];
@@ -85,16 +85,14 @@ async function catalog(db: DatabaseConnection, table: string, bindingId: string,
   return labels.map(({ key, label, at }) => ({ key, name: label, at: Number(at) }));
 }
 
-export async function monitoringTelemetryHistory(db: DatabaseConnection, bindingId: string | null, days: number, now: number, selection: string) {
-  if (!bindingId) return { choices: [], points: [] };
-  const width = days === 1 ? monitoringMinute : tenMinutes;
-  const start = Math.floor((now - days * monitoringDay) / width) * width;
+export async function monitoringTelemetryHistory(db: DatabaseConnection, bindingId: string, start: number, now: number, selection: string) {
+  const width = now - start <= monitoringDay ? monitoringMinute : tenMinutes;
+  const rollupStart = Math.floor(start / tenMinutes) * tenMinutes;
   if (selection === 'catalog') {
-    const tables = days === 1 ? [samples] : [samples, rollups];
     const [recent, archived, volumeTotals] = await Promise.all([
-      catalog(db, samples, bindingId, start, now), days === 1 ? [] : catalog(db, rollups, bindingId, start, now),
-      Promise.all(tables.map((table) => db.query.selectFrom(table).where('bindingId', '=', bindingId)
-        .where('key', '=', hostVolumeTotalKey).where('at', '>=', start).where('at', '<=', now).exists())),
+      catalog(db, samples, bindingId, start, now), catalog(db, rollups, bindingId, rollupStart, now),
+      Promise.all(([[samples, start], [rollups, rollupStart]] as const).map(([table, beginning]) => db.query.selectFrom(table)
+        .where('bindingId', '=', bindingId).where('key', '=', hostVolumeTotalKey).where('at', '>=', beginning).where('at', '<=', now).exists())),
     ]);
     const unique = new Map([...archived, ...recent].map(({ key, name, at }) => [key, { key, name, at }]));
     const choices = [...unique.values()].sort((a, b) => b.at - a.at || a.key.localeCompare(b.key)).slice(0, catalogLimit)
@@ -105,23 +103,25 @@ export async function monitoringTelemetryHistory(db: DatabaseConnection, binding
     }
     return { choices, points: [] };
   }
-  const filter: RepositoryFilter<DimensionRow> = (f) => f.and([
-    f.string('bindingId').eq(bindingId), f.string('key').eq(selection), f.number('at').gte(start), f.number('at').lte(now),
+  const filter = (beginning: number): RepositoryFilter<DimensionRow> => (f) => f.and([
+    f.string('bindingId').eq(bindingId), f.string('key').eq(selection), f.number('at').gte(beginning), f.number('at').lte(now),
   ]);
   const [recent, archived] = await Promise.all([
-    db.repository<SampleRow>(samples).findMany({ filter, select: (s) => s.fields('at', 'values') }),
-    days === 1 ? [] : db.repository<RollupRow>(rollups).findMany({ filter, select: (s) => s.fields('at', 'metrics') }),
+    db.repository<SampleRow>(samples).findMany({ filter: filter(start), select: (s) => s.fields('at', 'values') }),
+    db.repository<RollupRow>(rollups).findMany({ filter: filter(rollupStart), select: (s) => s.fields('at', 'metrics') }),
   ]);
-  const groups = new Map<number, Metrics>();
-  for (const { at, metrics } of archived) groups.set(Number(at), metrics);
+  const groups = new Map<number, { metrics: Metrics; span: number }>();
+  for (const { at, metrics } of archived) groups.set(Number(at), { metrics, span: tenMinutes });
   for (const row of recent) {
-    const at = Math.floor(Number(row.at) / width) * width;
-    const metrics = groups.get(at) ?? emptyMetrics();
-    add(metrics, row.values);
-    groups.set(at, metrics);
+    const time = Number(row.at);
+    const rollup = groups.get(Math.floor(time / tenMinutes) * tenMinutes);
+    const at = Math.floor(time / width) * width;
+    const group = (rollup?.span === tenMinutes ? rollup : groups.get(at)) ?? { metrics: emptyMetrics(), span: width };
+    addTelemetry(group.metrics, row.values);
+    if (group !== rollup) groups.set(at, group);
   }
-  const points = [...groups].sort(([a], [b]) => a - b).map(([at, metrics]) => ({
-    at, spanSeconds: width / 1000,
+  const points = [...groups].sort(([a], [b]) => a - b).map(([at, { metrics, span }]) => ({
+    at, spanSeconds: span / 1000,
     metrics: presentMetrics(metrics),
   }));
   return { choices: [], points };
@@ -150,7 +150,7 @@ export async function compactMonitoringTelemetry(db: DatabaseManager, oldest: nu
           group.label = row.label;
           group.labelAt = labelAt;
         }
-        add(group.metrics, row.values);
+        addTelemetry(group.metrics, row.values);
         groups.set(key, group);
       }
       const repo = tx.repository<RollupRow>(rollups);

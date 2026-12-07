@@ -1,5 +1,5 @@
 export default {
-  title: 'Docker',
+  title: 'Container runtime',
   description: 'View containers reported by the selected host and manage updates for locally approved Compose services.',
   permission: { title: 'Update', description: 'Set automatic-update windows or confirm a detected image update for allowed servers.', scope: 'Servers eligible for Docker updates' },
   inventory: 'Container inventory', refresh: 'Refresh', noServers: 'No bound servers are available.',

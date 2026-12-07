@@ -1,7 +1,8 @@
 import { useLocale, useTranslation } from '@nocobase/i18n/client';
 import { useId, useMemo, useState } from 'react';
 import { Button } from '#components/ui/button';
-import { monitoringMetricKeys, monitoringMetrics, type MonitoringAggregate, type MonitoringBucket, type MonitoringDays, type MonitoringMetric } from './monitoring-model.js';
+import { dayMs, type MonitoringWindow } from '../../../shared/monitoring-window.js';
+import { monitoringMetricKeys, monitoringMetrics, type MonitoringAggregate, type MonitoringBucket, type MonitoringMetric } from './monitoring-model.js';
 import { AgentStamp } from './status.js';
 
 const strokes = [
@@ -11,36 +12,34 @@ const strokes = [
 ] as const;
 
 const plot = { width: 800, height: 120, pad: 4 };
-const dayMs = 86_400_000;
+const coreMetrics = ['cpu', 'memory'] as const;
 
-export function MonitoringTrend({ historical, days, windowEnd, metric, windows = false }: {
+export function MonitoringTrend({ historical, windowStart, windowEnd, metric, windows = false, showSystemDisk = true }: MonitoringWindow & {
   readonly historical: readonly MonitoringBucket[];
-  readonly days: MonitoringDays;
-  readonly windowEnd: number;
   readonly metric?: MonitoringMetric;
   readonly windows?: boolean;
+  readonly showSystemDisk?: boolean;
 }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
-  const keys = metric ? [metric] : monitoringMetricKeys;
+  const keys = metric ? [metric] : showSystemDisk ? monitoringMetricKeys : coreMetrics;
   const points = useMemo(() => historical.map((bucket) => ({ ...bucket, metrics: monitoringMetricKeys.map((key) => bucket[key]) })), [historical]);
-  return <TelemetryLineChart points={points} days={days} windowEnd={windowEnd} maximum={100}
+  return <TelemetryLineChart points={points} windowStart={windowStart} windowEnd={windowEnd} maximum={100}
     series={keys.map((key) => ({ index: monitoringMetricKeys.indexOf(key), label: t(windows && key === 'cpu' ? 'agentTelemetry.windowsCpu' : monitoringMetrics[key]) }))}
     label={t('hostAgents.monitoring.chartTitle')} empty={t('hostAgents.monitoring.historyEmpty')} format={(value) => percent.format(value / 100)} />;
 }
 
 type ChartPoint = { readonly at: number; readonly spanSeconds: number; readonly metrics: readonly (MonitoringAggregate | null)[] };
 
-export function TelemetryLineChart({ points, days, windowEnd, series: displayed, maximum, label, empty, format, hint }: {
+export function TelemetryLineChart({ points, windowStart: start, windowEnd, series: displayed, maximum, label, empty, format, hint, valueOnly }: MonitoringWindow & {
   readonly points: readonly ChartPoint[];
-  readonly days: MonitoringDays;
-  readonly windowEnd: number;
   readonly series: readonly { readonly index: number; readonly label: string }[];
   readonly maximum: number;
   readonly label: string;
   readonly empty: string;
   readonly hint?: string;
+  readonly valueOnly?: boolean;
   readonly format: (value: number) => string;
 }) {
   const { t } = useTranslation();
@@ -48,7 +47,6 @@ export function TelemetryLineChart({ points, days, windowEnd, series: displayed,
   const titleId = useId();
   const descriptionId = useId();
   const [selectedAt, setSelectedAt] = useState<number>();
-  const start = windowEnd - days * dayMs;
   const { buckets, series } = useMemo(() => {
     const buckets = points.filter((bucket) => displayed.some(({ index }) => bucket.metrics[index] != null));
     const series = displayed.map(({ index, label }) => {
@@ -76,9 +74,10 @@ export function TelemetryLineChart({ points, days, windowEnd, series: displayed,
   const selectedX = timeX(bucket.at, start, windowEnd);
   const selectedTime = new Date(bucket.at).toISOString();
   const sampleDate = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
-  const axisDate = new Intl.DateTimeFormat(locale, days === 1
+  const span = windowEnd - start;
+  const axisDate = new Intl.DateTimeFormat(locale, span <= dayMs
     ? { month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric' }
-    : { month: 'short', day: 'numeric' });
+    : span >= 30 * dayMs ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' });
 
   return (
     <figure className='flex min-w-0 flex-col gap-3 rounded-md border p-3'>
@@ -125,7 +124,7 @@ export function TelemetryLineChart({ points, days, windowEnd, series: displayed,
                   {label}
                 </dt>
                 <dd className='wrap-anywhere text-muted-foreground tabular-nums'>
-                  {metric ? t('hostAgents.monitoring.aggregate', {
+                  {metric ? valueOnly ? format(metric.avg) : t('hostAgents.monitoring.aggregate', {
                     avg: format(metric.avg),
                     min: format(metric.min),
                     max: format(metric.max),

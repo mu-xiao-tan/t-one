@@ -26,6 +26,7 @@ const metricFields = {
 } as const;
 type AlertState = {
   key: string; state: 'normal' | 'fault'; streak: number; observedAt: number | string | bigint; revision: number;
+  checkStartedAt?: number | string | bigint | null;
 };
 type Observation = 'normal' | 'fault' | 'unknown';
 type BindingKey = { serverId: string; bindingId: string };
@@ -75,7 +76,7 @@ export async function recordMonitoringAlerts(tx: DatabaseConnection,
     policy: MonitoringPolicy; live: Live; receivedAt: number; previousObservationAt?: number;
   }) {
   const observed = classifyMonitoring(policy, live);
-  const previous = await tx.query.selectFrom(states).where('bindingId', '=', bindingId).where('key', '!=', 'offline')
+  const previous = await tx.query.selectFrom(states).where('bindingId', '=', bindingId).where('key', '!=', 'offline').where('key', 'not like', 'check:%')
     .select(['key', 'state', 'streak', 'observedAt', 'revision']).execute<AlertState>();
   const priorByKey = new Map(previous.map((row) => [row.key, row]));
   const removed = previous.filter(({ key }) => !observed.has(key)).map(({ key }) => key);
@@ -103,6 +104,48 @@ export async function recordMonitoringAlerts(tx: DatabaseConnection,
     if (!streak && state === (prior?.state ?? 'normal') && !prior?.streak) continue;
     await saveState(tx, binding, prior, { key, state, streak, observedAt: receivedAt, revision: policy.revision });
   }
+}
+
+function checkState(tx: DatabaseConnection, bindingId: string, key: string) {
+  return tx.query.selectFrom(states).where('bindingId', '=', bindingId).where('key', '=', key)
+    .select(['key', 'state', 'streak', 'observedAt', 'revision', 'checkStartedAt']).executeTakeFirst<AlertState>();
+}
+
+export async function recordIndependentCheckAlert(tx: DatabaseConnection, input: BindingKey & {
+  assignmentId: string; revision: number; status: 'up' | 'down' | 'unknown'; receivedAt: number; maxGapMs: number; notify: boolean;
+}) {
+  const { serverId, bindingId, assignmentId, revision, status, receivedAt, maxGapMs, notify } = input;
+  const key = `check:${assignmentId}`;
+  const prior = await checkState(tx, bindingId, key);
+  if (prior && receivedAt <= Number(prior.observedAt)) return;
+  let state = prior?.state ?? 'normal';
+  const changing = state === 'normal' ? status === 'down' : status === 'up';
+  const contiguous = prior?.revision === revision && prior.checkStartedAt != null && receivedAt - Number(prior.observedAt) <= maxGapMs;
+  let startedAt = changing ? contiguous ? Number(prior.checkStartedAt) : receivedAt : null;
+  let streak = changing ? contiguous ? prior.streak + 1 : 1 : 0;
+  const binding = { serverId, bindingId };
+  // 加快探测只增加数据点，不缩短原先的故障确认时间。
+  if (startedAt !== null && streak >= requiredObservations && receivedAt - startedAt >= 2 * monitoringMinute) {
+    state = state === 'normal' ? 'fault' : 'normal';
+    await recordEvent(tx, binding, key, state === 'fault' ? 'fault' : 'recovered', receivedAt, notify);
+    startedAt = null;
+    streak = 0;
+  }
+  if (prior || streak) await saveState(tx, binding, prior, { key, state, streak, observedAt: receivedAt, revision, checkStartedAt: startedAt });
+}
+
+export async function handoffIndependentCheckAlert(tx: DatabaseConnection, input: BindingKey & {
+  assignmentId: string; revision: number; legacyKey: string; receivedAt: number;
+}) {
+  const { serverId, bindingId, assignmentId, legacyKey, revision, receivedAt } = input;
+  const key = `check:${assignmentId}`;
+  const [legacy, prior] = await Promise.all([checkState(tx, bindingId, legacyKey), checkState(tx, bindingId, key)]);
+  if (legacy?.state !== 'fault') return;
+  await saveState(tx, { serverId, bindingId }, prior, { key, state: 'fault', streak: 0, revision, observedAt: receivedAt, checkStartedAt: null });
+}
+
+export async function removeIndependentCheckAlertStates(tx: DatabaseConnection, assignmentIds: readonly string[]) {
+  if (assignmentIds.length) await tx.query.deleteFrom(states).where('key', 'in', assignmentIds.map((id) => `check:${id}`)).execute();
 }
 
 function offlineState(tx: DatabaseConnection, bindingId: string) {
@@ -144,7 +187,7 @@ export async function recordMonitoringHeartbeat(tx: DatabaseConnection,
 
 /** Staleness breaks pending streaks, not confirmed faults. Offline depends on the binding, not monitor uploads. */
 export async function scanMonitoringAlerts(db: DatabaseManager, now: number) {
-  await db.query().updateTable(states).set({ streak: 0 }).where('key', '!=', 'offline')
+  await db.query().updateTable(states).set({ streak: 0 }).where('key', '!=', 'offline').where('key', 'not like', 'check:%')
     .where('streak', '!=', 0).where('observedAt', '<=', now - monitoringFreshMs).execute();
   type Candidate = BindingKey & { lastSeen: string | Date; effectiveIntervalSeconds: number };
   let cursor = '';
@@ -206,7 +249,7 @@ export default class HostAgentMonitoringAlertsProvider extends ServiceProvider<A
       },
     });
     await this.executor.addJob({
-      name: 'compact-history', options: { cron: '*/10 * * * *', tz: 'UTC' }, payload: {},
+      name: 'compact-history', options: { cron: '* * * * *', tz: 'UTC' }, payload: {},
       execute: ({ runAt }) => compactMonitoring(db, runAt.getTime()),
     });
     await this.executor.setup();

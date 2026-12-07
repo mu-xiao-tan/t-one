@@ -144,28 +144,33 @@ type dockerHelper struct {
 	cfg         dockerHelperConfigFile
 	runner      dockerRunner
 	journalPath string
+	observeOnly bool
 	mu          sync.Mutex
 }
 
 func (app application) runDockerHelper(ctx context.Context, args []string) error {
-	if len(args) != 0 || os.Geteuid() == 0 || os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || os.Getenv("LISTEN_FDS") != "1" {
+	managed := len(args) == 1 && args[0] == "--managed-observe"
+	if (!managed && len(args) != 0) || os.Geteuid() == 0 || os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || os.Getenv("LISTEN_FDS") != "1" {
 		return errors.New("Docker 助手必须以独立非 root 账号由系统的 socket 单元启动")
 	}
 	mainAgent, err := user.Lookup(serviceAccount)
 	if err != nil || mainAgent.Uid == strconv.Itoa(os.Geteuid()) {
 		return errors.New("Docker 助手不能与主 Agent 共用系统账号")
 	}
-	cfg, err := loadDockerHelperConfig()
-	if err != nil {
-		return err
-	}
-	state, err := os.Lstat(dockerHelperState)
-	if err != nil {
-		return err
-	}
-	stat, ok := state.Sys().(*syscall.Stat_t)
-	if !ok || !state.IsDir() || stat.Uid != uint32(os.Geteuid()) || state.Mode().Perm() != 0700 {
-		return errors.New("Docker 助手的状态目录必须归独立助手账号所有且权限为 0700")
+	cfg := dockerHelperConfigFile{Mode: "rootfulObserve", Socket: dockerEngineSocket}
+	if !managed {
+		cfg, err = loadDockerHelperConfig()
+		if err != nil {
+			return err
+		}
+		state, err := os.Lstat(dockerHelperState)
+		if err != nil {
+			return err
+		}
+		stat, ok := state.Sys().(*syscall.Stat_t)
+		if !ok || !state.IsDir() || stat.Uid != uint32(os.Geteuid()) || state.Mode().Perm() != 0700 {
+			return errors.New("Docker 助手的状态目录必须归独立助手账号所有且权限为 0700")
+		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
@@ -182,9 +187,11 @@ func (app application) runDockerHelper(ctx context.Context, args []string) error
 	if !ok || address.Name != dockerHelperSocket {
 		return errors.New("Docker 助手未获得固定 Unix 监听地址")
 	}
-	h := &dockerHelper{cfg: cfg, runner: dockerCLI{cfg.Socket, home}, journalPath: filepath.Join(dockerHelperState, "journal.json")}
-	if err := h.recover(ctx); err != nil {
-		return err
+	h := &dockerHelper{cfg: cfg, runner: dockerCLI{cfg.Socket, home}, journalPath: filepath.Join(dockerHelperState, "journal.json"), observeOnly: managed}
+	if !managed {
+		if err := h.recover(ctx); err != nil {
+			return err
+		}
 	}
 	server := &http.Server{Handler: h, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, IdleTimeout: time.Second, MaxHeaderBytes: 4096}
 	stopped := make(chan struct{})
@@ -223,7 +230,7 @@ func (h *dockerHelper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
 		defer cancel()
 		_ = json.NewEncoder(w).Encode(h.snapshot(ctx))
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/update":
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/update" && !h.observeOnly:
 		var job client.DockerJob
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 		d.DisallowUnknownFields()

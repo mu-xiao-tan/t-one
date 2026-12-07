@@ -179,6 +179,16 @@ describe('app client routes', () => {
       });
   });
 
+  it('only advertises the four runtime monitoring pages and retains the legacy entry URLs', () => {
+    const group = resolveRoutes().routes.find(({ name }) => name === 'agentNavigation');
+    expect(group?.children?.filter(({ navigation }) => navigation).map(({ path }) => path)).toEqual([
+      '/agents', '/agents/monitoring', '/agents/checks', '/agents/docker',
+    ]);
+    expect(group?.children?.filter(({ name }) => name === 'agentHealth' || name === 'agentOperations').map(({ path, auth }) => ({ path, auth }))).toEqual([
+      { path: '/agents/health', auth: 'required' }, { path: '/agents/operations', auth: 'required' },
+    ]);
+  });
+
   it('leaves the inbox page to the in-app notification plugin', () => {
     // `@nocobase/app-plugin-notification-in-app/client` registers the route `inbox` and the header button.
     expect(

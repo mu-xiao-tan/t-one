@@ -29,6 +29,7 @@ export interface AgentUpdate {
 export interface AgentConfiguration {
   readonly revision: number;
   readonly intervalSeconds: number | null;
+  readonly defaultIntervalSeconds?: number | null;
   readonly appliedRevision: number | null;
   readonly effectiveIntervalSeconds: number | null;
 }
@@ -40,6 +41,7 @@ export interface HostAgent extends AgentSummary {
   readonly arch: string | null;
   readonly build: string | null;
   readonly config: AgentConfiguration;
+  readonly manualUpdate?: boolean;
   readonly update: AgentUpdate | null;
   readonly monitoringSupported?: boolean;
   readonly inventoryProfileReportedAt?: string | null;
@@ -61,7 +63,7 @@ export interface AgentInvitation {
 export type AgentHistoryEntry = {
   readonly id: string;
   readonly kind: 'binding' | 'config' | 'update';
-  readonly action: 'invite' | 'enroll' | 'revoke' | 'replaceInvite' | 'configure' | 'assign' | 'pause' | 'updating' | 'pendingStart' | 'succeeded' | 'rolledBack' | 'failed';
+  readonly action: 'invite' | 'enroll' | 'revoke' | 'replaceInvite' | 'configure' | 'assign' | 'pause' | 'follow' | 'updating' | 'pendingStart' | 'succeeded' | 'rolledBack' | 'failed';
   readonly at: string;
   readonly actorId: string | null;
   readonly version: string | null;

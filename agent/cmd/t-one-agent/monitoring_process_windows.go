@@ -151,12 +151,20 @@ func processRankRows(rows *[client.MonitoringTopSize]rankedProcess) []client.Mon
 }
 
 func (s *processScanner) scan(ctx context.Context, _ string, names []string) client.MonitoringProcesses {
+	return s.scanResources(ctx, "", names, nil)
+}
+
+func (s *processScanner) scanResources(ctx context.Context, _ string, names []string, history *processResources) client.MonitoringProcesses {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return s.scanSnapshot(ctx, windowsCPUTimes().total, names, s.enumerateWindowsProcesses)
+	return s.scanSnapshotResources(ctx, windowsCPUTimes().total, names, s.enumerateWindowsProcesses, history)
 }
 
 func (s *processScanner) scanSnapshot(ctx context.Context, total uint64, names []string, enumerate func(context.Context, func(windowsProcess)) bool) client.MonitoringProcesses {
+	return s.scanSnapshotResources(ctx, total, names, enumerate, nil)
+}
+
+func (s *processScanner) scanSnapshotResources(ctx context.Context, total uint64, names []string, enumerate func(context.Context, func(windowsProcess)) bool, history *processResources) client.MonitoringProcesses {
 	var delta uint64
 	if s.previousTotal != 0 && total > s.previousTotal {
 		delta = total - s.previousTotal
@@ -182,19 +190,26 @@ func (s *processScanner) scanSnapshot(ctx context.Context, total uint64, names [
 		if p.start != 0 {
 			s.spare[p.pid] = p.processCounter
 		}
-		if !p.hasRSS {
-			// 两张榜的协议均需要真实工作集；不把缺测伪装成零。
-			return
-		}
 		ranked := rankedProcess{pid: p.pid, name: p.name, rss: p.rss}
 		if prev, ok := s.previous[p.pid]; ok && p.start != 0 && delta != 0 && prev.start == p.start && p.ticks >= prev.ticks {
 			ranked.cpu = min(100, 100*float64(p.ticks-prev.ticks)/float64(delta))
 			ranked.rate = true
-			rankProcess(&cpu, ranked, true)
 		}
-		rankProcess(&memory, ranked, false)
+		if history != nil {
+			history.observe(p.name, ranked.cpu, ranked.rate, p.rss, p.hasRSS)
+		} else if p.hasRSS {
+			// 两张榜的协议均需要真实工作集；不把缺测伪装成零。
+			if ranked.rate {
+				rankProcess(&cpu, ranked, true)
+			}
+			rankProcess(&memory, ranked, false)
+		}
 	}) && ctx.Err() == nil
 	s.previous, s.spare, s.previousTotal = s.spare, s.previous, total
+	if history != nil {
+		history.complete = complete
+		return client.MonitoringProcesses{}
+	}
 	if complete {
 		for i := range tracked {
 			if tracked[i].State == "unknown" {

@@ -182,7 +182,7 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   const id = await createServer(admin, 'Agent configuration');
   const credential = await enroll(request, (await createInvite(admin, id)).token);
   const beat = (body: unknown) => request('/hostAgents/v1/heartbeat', deviceRequest(body, credential));
-  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
+  expect(await (await beat(ping())).json()).toEqual({ data: { revision: 0, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, acceptsMonitoringSeconds: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   const put = (body: unknown) => admin.fetch(`${path(id)}/config`, browserRequest(body, 'PUT'));
   expect((await put({ intervalSeconds: 4, expectedRevision: 0 })).status).toBe(400);
   expect((await put({ intervalSeconds: 3601, expectedRevision: 0 })).status).toBe(400);
@@ -195,13 +195,13 @@ test('reports acknowledged config separately, uses confirmed liveness interval, 
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online' } });
   await reason(await beat(ping(1, 30)), 400, 'HOST_AGENT_INVALID_ACK');
   await reason(await beat(ping(2, 5)), 400, 'HOST_AGENT_INVALID_ACK');
-  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
+  expect(await (await beat(ping(1, 5))).json()).toEqual({ data: { revision: 1, intervalSeconds: 5, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, acceptsMonitoringSeconds: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   await age20Seconds();
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect((await beat(ping(0, 30, '0.9.0'))).status).toBe(200);
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'offline', version: '1.0.0', config: { appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
   expect(await (await put({ intervalSeconds: null, expectedRevision: 1 })).json()).toMatchObject({ data: { config: { revision: 2, intervalSeconds: null, appliedRevision: 1, effectiveIntervalSeconds: 5 } } });
-  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
+  expect(await (await beat(ping(2, 45))).json()).toEqual({ data: { revision: 2, intervalSeconds: null, update: null, acceptsResourceSnapshot: true, acceptsInventoryProfile: true, acceptsPreviewUpdates: true, acceptsMonitoringSeconds: true, monitoring: { ...defaultMonitoringPolicy, telemetryVersion: 1 } } });
   expect(await (await admin.fetch(path(id))).json()).toMatchObject({ data: { state: 'online', config: { revision: 2, appliedRevision: 2, effectiveIntervalSeconds: 45 } } });
 });
 
@@ -284,7 +284,7 @@ test('uses one fresh volume snapshot for the inventory total and notes without r
   expect(await list.json()).toMatchObject({ data: [{ id, disk: 100 }] });
 });
 
-test('acknowledges monitoring replays only for the device and keeps backfill out of current state', async ({ testApp, request }) => {
+test('acknowledges monitoring replays only for the device and keeps backfill out of current state', async ({ app, testApp, request }) => {
   const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
   const id = await createServer(admin, 'Monitoring batch');
   const other = await createServer(admin, 'Separate monitoring binding');
@@ -295,10 +295,13 @@ test('acknowledges monitoring replays only for the device and keeps backfill out
   const { revision, ...options } = defaultMonitoringPolicy;
   const config = { ...options, expectedRevision: revision, processNames: ['postgres'], probeUrls: ['https://www.nocobase.com/'] };
   const change = (input: unknown) => admin.fetch(policyPath, browserRequest(input, 'PUT'));
-  expect((await change({ ...config, probeUrls: ['https://127.0.0.1/'] })).status).toBe(400);
-  expect((await change({ ...config, probeUrls: ['https://www.nocobase.com:444/'] })).status).toBe(400);
-  expect((await change(config)).status).toBe(200);
-  await reason(await change(config), 409, 'HOST_AGENT_MONITORING_CONFIG_CHANGED');
+  expect((await change(config)).status).toBe(400);
+  await app.container.resolve(databaseManagerToken).repository('infraHostMonitorPolicies').createOne({ values: {
+    serverId: id, revision, ...options, processNames: config.processNames, probeUrls: config.probeUrls,
+  } });
+  const threshold = { notify: false, expectedRevision: revision, thresholds: { cpu: 85, memory: null, disk: null } };
+  expect((await change(threshold)).status).toBe(200);
+  await reason(await change(threshold), 409, 'HOST_AGENT_MONITORING_CONFIG_CHANGED');
   expect(await (await heartbeat()).json()).toMatchObject({ data: { monitoring: { revision: 1, processNames: config.processNames, probeUrls: config.probeUrls } } });
   const before = await (await admin.fetch(path(id))).json();
   const at = Date.now();
@@ -536,16 +539,18 @@ test('records both Windows profiles without accepting a Linux compatibility buil
   }
 });
 
-test('negotiates Windows monitoring after heartbeat and reads history and live process data', async ({ testApp, request }) => {
+test('negotiates Windows monitoring after heartbeat and reads history and live process data', async ({ app, testApp, request }) => {
   const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
   const id = await createServer(admin, 'Windows monitoring');
   const credential = await enroll(request, (await createInvite(admin, id)).token);
   const monitoring = `${path(id)}/monitoring`;
-  const config = { expectedRevision: 0, processNames: ['notepad.exe'], probeUrls: ['https://example.com/'],
-    thresholds: { cpu: null, memory: null, disk: null }, notify: false };
+  const config = { expectedRevision: 0, thresholds: { cpu: 90, memory: null, disk: null }, notify: false };
   expect((await admin.fetch(monitoring, browserRequest(config, 'PUT'))).status).toBe(400);
   const heartbeat = () => request('/hostAgents/v1/heartbeat', deviceRequest({ ...ping(), os: 'windows', build: 'compat' }, credential));
   expect((await heartbeat()).status).toBe(200);
+  await app.container.resolve(databaseManagerToken).repository('infraHostMonitorPolicies').createOne({ values: {
+    serverId: id, revision: 0, processNames: ['notepad.exe'], probeUrls: ['https://example.com/'], thresholds: defaultMonitoringPolicy.thresholds, notify: false,
+  } });
   expect((await admin.fetch(monitoring, browserRequest(config, 'PUT'))).status).toBe(200);
   expect(await (await heartbeat()).json()).toMatchObject({ data: { monitoring: { revision: 1, processNames: ['notepad.exe'] } } });
   const at = Date.now();
@@ -748,4 +753,51 @@ test('rolls back a mixed update wave without altering prior targets or including
   expect(await (await policy(previewCredential)).json()).toMatchObject({ data: { update: { version: rc } } });
   expect(await (await policy(stableCredential)).json()).toMatchObject({ data: { update: { version: rc } } });
   expect(await (await policy(otherCredential)).json()).toEqual({ data: { update: null } });
+});
+
+test('fleet confirmation freezes the bindings and protects manually managed hosts', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const fixed = await createServer(admin, 'Fleet manual');
+  const next = await createServer(admin, 'Fleet eligible');
+  const later = await createServer(admin, 'Fleet new');
+  const bind = async (id: string) => enroll(request, (await createInvite(admin, id)).token);
+  const manual = await bind(fixed);
+  const eligible = await bind(next);
+  const policy = async (credential: string) => (await request('/hostAgents/v1/policy', deviceRequest(undefined, credential))).json();
+  expect((await admin.fetch(`${path(fixed)}/update`, browserRequest({ version: '1.2.0' }, 'PUT'))).status).toBe(200);
+  const preview = await admin.fetch('/hostAgents/fleetWave?channel=stable');
+  const rows = z.object({ data: z.array(z.object({ serverId: z.string(), bindingId: z.string(), status: z.string() })) }).parse(await preview.json()).data;
+  expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ serverId: fixed, status: 'manual' }), expect.objectContaining({ serverId: next, status: 'eligible' })]));
+  expect(rows.some((row) => row.serverId === later)).toBe(false);
+  const newcomer = await bind(later);
+  const members = rows.filter(({ status }) => status === 'eligible').map(({ serverId, bindingId }) => ({ serverId, bindingId }));
+  const published = await admin.fetch('/hostAgents/fleetWave', browserRequest({ members, version: '1.3.0' }));
+  expect(published.status).toBe(200);
+  expect(await policy(manual)).toMatchObject({ data: { update: { version: '1.2.0' } } });
+  expect(await policy(eligible)).toMatchObject({ data: { update: { version: '1.3.0' } } });
+  expect(await policy(newcomer)).toEqual({ data: { update: null } });
+  const forbidden = rows.filter(({ serverId }) => serverId === fixed).map(({ serverId, bindingId }) => ({ serverId, bindingId }));
+  await reason(await admin.fetch('/hostAgents/fleetWave', browserRequest({ members: forbidden, version: '1.4.0' })), 409, 'HOST_AGENT_STATE_CHANGED');
+  expect((await admin.fetch(`${path(fixed)}/update`, browserRequest({ follow: true }, 'PUT'))).status).toBe(200);
+  expect(await policy(manual)).toEqual({ data: { update: null } });
+});
+
+test('a global heartbeat revision applies only to inheriting and newly bound hosts', async ({ testApp, request }) => {
+  const admin = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const inherited = await createServer(admin, 'Default heartbeat');
+  const overridden = await createServer(admin, 'Override heartbeat');
+  const bind = async (id: string) => enroll(request, (await createInvite(admin, id)).token);
+  const a = await bind(inherited);
+  const b = await bind(overridden);
+  expect((await admin.fetch(`${path(overridden)}/config`, browserRequest({ intervalSeconds: 45, expectedRevision: 0 }, 'PUT'))).status).toBe(200);
+  expect((await request('/hostAgents/defaults', { method: 'GET' })).status).toBe(401);
+  const defaults = await (await admin.fetch('/hostAgents/defaults')).json() as { data: { revision: number; hostRetention: unknown; checkRetention: unknown } };
+  const { revision, ...tiers } = defaults.data;
+  expect((await admin.fetch('/hostAgents/defaults', browserRequest({ ...tiers, heartbeatSeconds: 12, expectedRevision: revision }, 'PUT'))).status).toBe(200);
+  const heart = async (credential: string, rev = 0, interval = 30) => request('/hostAgents/v1/heartbeat', deviceRequest(ping(rev, interval), credential));
+  expect(await (await heart(a)).json()).toMatchObject({ data: { intervalSeconds: 12, revision: 1 } });
+  expect(await (await heart(b)).json()).toMatchObject({ data: { intervalSeconds: 45, revision: 1 } });
+  expect(await (await heart(await bind(await createServer(admin, 'New inherited host')))).json()).toMatchObject({ data: { intervalSeconds: 12, revision: 1 } });
+  expect((await heart(a, 1, 12)).status).toBe(200);
+  expect(await (await admin.fetch(path(inherited))).json()).toMatchObject({ data: { config: { intervalSeconds: null, defaultIntervalSeconds: 12, effectiveIntervalSeconds: 12, appliedRevision: 1 } } });
 });
