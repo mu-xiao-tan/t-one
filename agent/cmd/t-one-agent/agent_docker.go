@@ -12,14 +12,25 @@ import (
 func (app application) runAgentDocker(ctx context.Context, id identity) {
 	local := newDockerLocalClient()
 	defer local.close()
+	app.syncAgentDocker(ctx, id, local)
+}
+
+type dockerLocal interface {
+	snapshot(context.Context, bool) client.DockerSnapshot
+	update(context.Context, client.DockerJob) *client.DockerResult
+}
+
+func (app application) syncAgentDocker(ctx context.Context, id identity, local dockerLocal) {
 	negotiated := false
+	candidateImage := false
 	var pending *client.DockerResult
 	for ctx.Err() == nil {
 		delay := 30 * time.Second
 		if !negotiated {
-			_, err := app.transport.SyncDocker(ctx, id.Server, id.Credential, nil)
+			capabilities, err := app.transport.SyncDocker(ctx, id.Server, id.Credential, nil)
 			if err == nil {
 				negotiated = true
+				candidateImage = capabilities.CandidateImage
 			} else {
 				// 旧服务端无此 API；不要触发本机探测，更不影响原有心跳。
 				delay = 5 * time.Minute
@@ -44,18 +55,26 @@ func (app application) runAgentDocker(ctx context.Context, id identity) {
 				}
 			}
 			if negotiated && pending == nil {
-				snapshot := local.snapshot(ctx)
-				job, err := app.transport.SyncDocker(ctx, id.Server, id.Credential, &snapshot)
+				snapshot := local.snapshot(ctx, candidateImage)
+				response, err := app.transport.SyncDocker(ctx, id.Server, id.Credential, &snapshot)
 				var rejected *client.HTTPError
 				switch {
-				case err == nil && job != nil:
-					pending = local.update(ctx, *job)
+				case err == nil && response.Job != nil:
+					pending = local.update(ctx, *response.Job)
 					if pending != nil {
 						delay = time.Second
 					}
-				case errors.As(err, &rejected) && (rejected.Status == http.StatusNotFound || rejected.Status == http.StatusMethodNotAllowed):
-					negotiated = false
-					delay = 5 * time.Minute
+				case errors.As(err, &rejected):
+					switch rejected.Status {
+					case http.StatusNotFound, http.StatusMethodNotAllowed:
+						negotiated = false
+						delay = 5 * time.Minute
+					case http.StatusBadRequest, http.StatusUnprocessableEntity:
+						// 服务端可能已回退至旧版；先发送空请求重新协商。
+						if candidateImage {
+							negotiated = false
+						}
+					}
 				}
 			}
 		}

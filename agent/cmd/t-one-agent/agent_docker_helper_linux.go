@@ -146,6 +146,9 @@ type dockerHelper struct {
 	journalPath string
 	observeOnly bool
 	mu          sync.Mutex
+	registryCtx context.Context
+	registryMu  sync.Mutex
+	registry    [dockerMaxRows]dockerRegistryCheck
 }
 
 func (app application) runDockerHelper(ctx context.Context, args []string) error {
@@ -187,7 +190,9 @@ func (app application) runDockerHelper(ctx context.Context, args []string) error
 	if !ok || address.Name != dockerHelperSocket {
 		return errors.New("Docker 助手未获得固定 Unix 监听地址")
 	}
-	h := &dockerHelper{cfg: cfg, runner: dockerCLI{cfg.Socket, home}, journalPath: filepath.Join(dockerHelperState, "journal.json"), observeOnly: managed}
+	registryCtx, stopRegistry := context.WithCancel(ctx)
+	defer stopRegistry()
+	h := &dockerHelper{cfg: cfg, runner: dockerCLI{cfg.Socket, home}, journalPath: filepath.Join(dockerHelperState, "journal.json"), observeOnly: managed, registryCtx: registryCtx}
 	if !managed {
 		if err := h.recover(ctx); err != nil {
 			return err
@@ -229,7 +234,7 @@ func (h *dockerHelper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/snapshot":
 		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
 		defer cancel()
-		_ = json.NewEncoder(w).Encode(h.snapshot(ctx))
+		_ = json.NewEncoder(w).Encode(h.snapshot(ctx, r.Header.Get(dockerCandidateHeader) == "true"))
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/update" && !h.observeOnly:
 		var job client.DockerJob
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))

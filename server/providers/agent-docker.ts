@@ -7,7 +7,8 @@ import { databaseManagerToken, type DatabaseConnection, type DatabaseManager, ty
 import { createRepositoryLifecycleStore, lifecycleDescriptionView, LifecycleRuntime, type LifecycleActor } from '@nocobase/lifecycle';
 import { createServiceToken, ServiceProvider, type ServiceToken } from '@nocobase/service-provider';
 import { inventory } from '../../shared/inventory.js';
-import type { DockerConfirm, DockerContainer, DockerJobStatus, DockerResult, DockerSnapshot, DockerWindow } from '../routes/agent-docker-schemas.js';
+import type { DockerConfirm, DockerConfirmUpdates, DockerContainer, DockerJobStatus, DockerResult, DockerSnapshot, DockerWindow } from '../routes/agent-docker-schemas.js';
+import { listDockerHistoryProjects, storeDockerHistory } from './agent-docker-history.js';
 import { dockerJobCollection, dockerLifecycle } from './agent-docker-lifecycle.js';
 import { dockerAutoDeadline, validDockerWindow } from './agent-docker-policy.js';
 import { bindingCollection } from './host-agent-lifecycles.js';
@@ -21,6 +22,8 @@ const policyAuditCollection = 'infraAgentDockerPolicyAudit';
 const freshnessMs = 3 * 60_000;
 const manualWaitMs = 10 * 60_000;
 const dispatchMs = 10 * 60_000;
+// 领取截止前的镜像拉取，加上切换、回退和下一次设备上报的时间。
+const batchSlotMs = 20 * 60_000;
 const boundedQueue = 16;
 
 export function dockerError(status: ConstructorParameters<typeof ApiError>[0]['status'], reason: string, message: string) {
@@ -72,8 +75,10 @@ export class AgentDocker {
     const tx = this.db.connection();
     const binding = await activeBinding(tx, serverId);
     const snapshot = binding && await snapshotFor(tx, serverId);
+    const now = Date.now();
+    const historicalProjects = binding && await listDockerHistoryProjects(tx, serverId, binding.id, now);
     const current = snapshot && snapshot.bindingId === binding?.id ? snapshot : null;
-    if (!current) return { availability: binding?.os === 'windows' ? 'unsupported' : 'notReported', observedAt: null, stale: false, truncated: false, containers: [] };
+    if (!current) return { availability: binding?.os === 'windows' ? 'unsupported' : 'notReported', observedAt: null, stale: false, truncated: false, containers: [], historicalProjects };
     const policies = current.containers.length ? await tx.repository<Policy>(policyCollection).findMany({
       filter: (f) => f.and([f.string('serverId').eq(serverId), f.string('bindingId').eq(current.bindingId),
         f.or(current.containers.map(({ target }) => f.string('target').eq(target)))]),
@@ -81,7 +86,7 @@ export class AgentDocker {
     const windows = new Map(policies.map(({ target, window }) => [target, window]));
     return {
       availability: current.availability, observedAt: current.observedAt, truncated: current.truncated,
-      stale: Date.now() - Date.parse(current.observedAt) >= freshnessMs,
+      stale: now - Date.parse(current.observedAt) >= freshnessMs, historicalProjects,
       containers: current.containers.map((row) => ({ ...row, window: windows.get(row.target) ?? null })),
     };
   }
@@ -94,23 +99,23 @@ export class AgentDocker {
     if (updatedCount !== 1) throw changed();
   }
 
-  private async browserTarget(tx: DatabaseConnection, serverId: string, target: string) {
+  private async browserSnapshot(tx: DatabaseConnection, serverId: string) {
     const binding = await activeBinding(tx, serverId);
     const snapshot = await snapshotFor(tx, serverId);
-    const row = snapshot?.containers.find((item) => item.target === target);
-    if (!snapshot || !row || snapshot.bindingId !== binding?.id || binding.os !== 'linux' || snapshot.availability !== 'available' ||
+    if (!snapshot || snapshot.bindingId !== binding?.id || binding.os !== 'linux' || snapshot.availability !== 'available' ||
         Date.now() - Date.parse(snapshot.observedAt) >= freshnessMs) throw changed();
     // 同一快照的设备领取、策略改动和人工确认不能跨事务竞争成功。
     await this.lockSnapshot(tx, snapshot);
-    return { row, device: { serverId, bindingId: binding.id } };
+    return { snapshot, device: { serverId, bindingId: binding.id } };
   }
 
   async policy(tx: DatabaseConnection, serverId: string, target: string, window: DockerWindow | null, actor: LifecycleActor) {
     if (window && !validDockerWindow(window)) throw dockerError('INVALID_ARGUMENT', 'AGENT_DOCKER_WINDOW_INVALID', 'Provide a valid time zone and distinct start and end times.');
     let device: Pick<Device, 'serverId' | 'bindingId'>;
     if (window) {
-      const record = await this.browserTarget(tx, serverId, target);
-      if (!['eligible', 'upToDate'].includes(record.row.eligibility)) throw changed();
+      const record = await this.browserSnapshot(tx, serverId);
+      const row = record.snapshot.containers.find((item) => item.target === target);
+      if (!row || !['eligible', 'upToDate'].includes(row.eligibility)) throw changed();
       device = record.device;
     } else {
       // 即使容器被移除、名单撤销或报告过期，也允许撤销本绑定的自动授权。
@@ -137,22 +142,47 @@ export class AgentDocker {
   }
 
   async confirm(tx: DatabaseConnection, serverId: string, target: string, candidate: DockerConfirm, actor: LifecycleActor) {
-    const { row, device } = await this.browserTarget(tx, serverId, target);
-    if (!matches(row, candidate)) throw changed();
-    const active = await jobs(tx).findOne({ filter: (f) => f.and([f.string('serverId').eq(serverId), f.string('bindingId').eq(device.bindingId),
-      f.string('target').eq(target), f.or([f.string('status').eq('waiting'), f.string('status').eq('updating')])]) });
-    if (active) {
-      if (active.containerId === candidate.containerId && active.sourceId === candidate.sourceId && active.digest === candidate.digest) return active.id;
-      throw changed();
-    }
+    const [id] = await this.confirmTargets(tx, serverId, [{ target, ...candidate }], actor, false);
+    return id;
+  }
+
+  confirmUpdates(tx: DatabaseConnection, serverId: string, { targets }: DockerConfirmUpdates, actor: LifecycleActor) {
+    return this.confirmTargets(tx, serverId, targets, actor, true);
+  }
+
+  private async confirmTargets(tx: DatabaseConnection, serverId: string, targets: DockerConfirmUpdates['targets'], actor: LifecycleActor, batch: boolean) {
+    const { snapshot, device } = await this.browserSnapshot(tx, serverId);
+    const active = await jobs(tx).findMany({ filter: (f) => f.and([f.string('serverId').eq(serverId), f.string('bindingId').eq(device.bindingId),
+      f.or([f.string('status').eq('waiting'), f.string('status').eq('updating')])]), limit: boundedQueue + 1 });
+    const byTarget = new Map(active.map((job) => [job.target, job]));
+    const rows = new Map(snapshot.containers.map((row) => [row.target, row]));
+    let added = 0;
+    const confirmed = targets.map(({ target, ...candidate }) => {
+      const row = rows.get(target);
+      if (!row || !matches(row, candidate)) throw changed();
+      const job = byTarget.get(target);
+      if (job) {
+        if (job.containerId !== candidate.containerId || job.sourceId !== candidate.sourceId || job.digest !== candidate.digest) throw changed();
+      } else {
+        added++;
+      }
+      return { row, candidate, job };
+    });
+    const waiting = active.filter(({ status }) => status === 'waiting').length;
+    if (waiting + added > boundedQueue) throw dockerError('FAILED_PRECONDITION', 'AGENT_DOCKER_QUEUE_FULL', 'The device update queue is full.');
     const now = new Date();
-    const waiting = await jobs(tx).count({ filter: { ...device, status: 'waiting' } });
-    if (waiting >= boundedQueue) throw dockerError('FAILED_PRECONDITION', 'AGENT_DOCKER_QUEUE_FULL', 'The device update queue is full.');
-    return this.queue(tx, row, candidate, device, 'manual', actor, now, new Date(now.getTime() + manualWaitMs));
+    // 同批记录沿用现有队列顺序，最晚领取的记录也要有完整执行时间。
+    const predecessors = batch && added ? active.length + added - 1 : 0;
+    const deadline = new Date(now.getTime() + manualWaitMs + predecessors * batchSlotMs);
+    const ids: string[] = [];
+    for (const { row, candidate, job } of confirmed) {
+      ids.push(job?.id ?? await this.queue(tx, row, candidate, device, 'manual', actor, now, deadline));
+    }
+    return ids;
   }
 
   async sync(tx: DatabaseConnection, device: Device, snapshot: DockerSnapshot | undefined) {
-    if (!snapshot) return { job: null }; // 能力协商不发放或清理任务。
+    if (!snapshot) return { job: null, candidateImage: true as const }; // 能力协商不发放或清理任务。
     const { serverId, bindingId } = device;
     const now = new Date();
     const previous = await snapshotFor(tx, serverId);
@@ -162,6 +192,7 @@ export class AgentDocker {
     if (previous) await this.lockSnapshot(tx, previous, values);
     else await tx.repository<Snapshot>(snapshotCollection).createOne({ values: { serverId, ...values, revision: 0 } });
     if (device.os !== 'linux') return { job: null };
+    await storeDockerHistory(tx, bindingId, input, now.getTime());
     const actor = { id: `device:${bindingId}`, system: true };
     const filter = { serverId, bindingId };
     const current = await jobs(tx).findOne({ filter: { ...filter, status: 'updating' } });
@@ -170,7 +201,9 @@ export class AgentDocker {
     const rows = new Map(input.containers.map((row) => [row.target, row]));
     for (const job of pending) {
       const row = rows.get(job.target);
-      if (Date.parse(job.deadline) <= now.getTime() || (input.availability === 'available' && (!row || !matches(row, job)))) {
+      const awaitingDigest = row?.eligibility === 'digestUnavailable' && row.containerId === job.containerId && row.sourceId === job.sourceId;
+      if (Date.parse(job.deadline) <= now.getTime() || (input.availability === 'available' && !awaitingDigest &&
+          (row ? !matches(row, job) : !input.truncated))) {
         await this.finish(tx, job, { id: job.id, status: 'expired', reason: 'expired' }, actor);
       } else if (row && matches(row, job)) {
         return { job: await this.dispatch(tx, job, actor, new Date(Math.min(Date.parse(job.deadline), now.getTime() + dispatchMs))) };

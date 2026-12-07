@@ -66,7 +66,8 @@ const bearer = createMiddleware<RouteEnv>(async (c, next) => {
   await next();
 });
 
-export const hostAgentDevice = [noStore, deviceTimeout, bearer, agentReportBody] as const;
+export const hostAgentAuthentication = [noStore, deviceTimeout, bearer] as const;
+export const hostAgentDevice = [...hostAgentAuthentication, agentReportBody] as const;
 
 export default defineApiRoutes((app: Application) => {
   const auth = app.container.resolve(authenticationToken);

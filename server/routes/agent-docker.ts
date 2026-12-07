@@ -11,16 +11,18 @@ import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { inventory } from '../../shared/inventory.js';
+import { resolveMonitoringWindow } from '../../shared/monitoring-window.js';
+import { dockerTrendQuery, dockerTrendResponse, readDockerHistory } from '../providers/agent-docker-history.js';
 import { agentDockerResource, agentDockerToken } from '../providers/agent-docker.js';
 import { HostAgentAccess, hostAgentsToken } from '../providers/host-agent-permissions.js';
 import InventoryService from '../providers/inventory.js';
 import { denied } from '../providers/inventory-validation.js';
 import {
-  confirmInput, dockerJob, dockerJobDetail, dockerResultInput, dockerSyncInput, dockerSyncResponse,
+  confirmInput, confirmUpdatesInput, confirmUpdatesResponse, dockerJob, dockerJobDetail, dockerResultInput, dockerSyncInput, dockerSyncResponse,
   dockerTargetParams, dockerView, policyInput,
 } from './agent-docker-schemas.js';
 import { historyMeta, historyQuery, operationHeader, serverParams } from './host-agent-schemas.js';
-import { hostAgentDevice, type HostAgentRouteEnv } from './host-agents.js';
+import { hostAgentAuthentication, hostAgentDevice, type HostAgentRouteEnv } from './host-agents.js';
 
 const tags = ['AgentDocker'];
 const success = z.object({ ok: z.literal(true) });
@@ -42,9 +44,10 @@ export default defineApiRoutes((app: Application) => {
     if (c.var.authz.identity.keyScope || !(await c.var.authz.snapshot()).unrestricted) throw denied();
     await next();
   });
-  const browserBody = bodyLimit({ maxSize: 4096, onError: (c) => apiErrorHandler(
-    new ApiError({ status: 'INVALID_ARGUMENT', httpStatus: 413, reason: 'BODY_TOO_LARGE', domain: 'agentDocker', message: 'The Docker request exceeds 4096 bytes.' }), c,
+  const limitDockerBody = (maxSize: number) => bodyLimit({ maxSize, onError: (c) => apiErrorHandler(
+    new ApiError({ status: 'INVALID_ARGUMENT', httpStatus: 413, reason: 'BODY_TOO_LARGE', domain: 'agentDocker', message: `The Docker request exceeds ${maxSize} bytes.` }), c,
   ) });
+  const browserBody = limitDockerBody(4096);
 
   async function authorizeView(c: Context<HostAgentRouteEnv>, tx: DatabaseConnection, serverId: string) {
     await access.requireRow(tx, c.var.authz, await access.view(c.var.authz), serverId);
@@ -60,7 +63,7 @@ export default defineApiRoutes((app: Application) => {
     return (await access.visibleIds(tx, policy, [serverId])).length === 1;
   }
 
-  async function mutate<I, O>(c: Context<HostAgentRouteEnv>, key: string, serverId: string, target: string, op: string, input: I,
+  async function mutate<I, O>(c: Context<HostAgentRouteEnv>, key: string, serverId: string, actionPath: string, input: I,
     perform: (tx: DatabaseConnection, actor: { id: string }) => Promise<O>) {
     const principal = await protection.principal(c);
     if (!principal) throw denied();
@@ -70,7 +73,7 @@ export default defineApiRoutes((app: Application) => {
       if (!await canUpdate(c, tx, serverId)) throw denied();
     }
     const result = await executeIdempotentMutation({
-      connection, principal, key, operation: `agentDocker/${serverId}/${target}/${op}`, input,
+      connection, principal, key, operation: `agentDocker/${serverId}/${actionPath}`, input,
       authorize: () => authorize(connection), authorizeReplay: () => authorize(connection),
       execute: async (tx) => {
         await authorize(tx);
@@ -81,9 +84,9 @@ export default defineApiRoutes((app: Application) => {
     return result.data;
   }
 
-  router.post('/hostAgents/v1/dockerSync', ...hostAgentDevice, describeRoute({
+  router.post('/hostAgents/v1/dockerSync', ...hostAgentAuthentication, limitDockerBody(24_576), describeRoute({
     tags, operationId: 'syncAgentDocker', summary: 'Report Docker inventory and obtain at most one authorized update',
-    description: 'Bearer device credential only. An empty request negotiates capability without changing state.', security: [],
+    description: 'Bearer device credential only. An empty request negotiates candidateImage support without changing state.', security: [],
     responses: { '200': dataResponse(dockerSyncResponse), ...apiErrorResponses },
   }), apiValidator('json', dockerSyncInput), async (c) => {
     const { snapshot } = c.req.valid('json');
@@ -106,13 +109,24 @@ export default defineApiRoutes((app: Application) => {
     await authorizeView(c, tx, serverId);
     return c.json({ data: { ...await service.read(serverId), canUpdate: await canUpdate(c, tx, serverId) } });
   });
+  router.get('/agentDocker/:serverId/trend', ...browser, describeRoute({
+    tags, operationId: 'readAgentDockerTrend', summary: 'Read Docker project state history for a visible server',
+    responses: { '200': dataResponse(dockerTrendResponse), ...apiErrorResponses },
+  }), apiValidator('param', serverParams), apiValidator('query', dockerTrendQuery), async (c) => {
+    const { serverId } = c.req.valid('param');
+    const query = c.req.valid('query');
+    const tx = db.connection();
+    await authorizeView(c, tx, serverId);
+    const now = Date.now();
+    return c.json({ data: await readDockerHistory(tx, serverId, query.project, resolveMonitoringWindow(query, now), now) });
+  });
   router.put('/agentDocker/:serverId/:target/autoUpdate', ...browser, browserBody, describeRoute({
     tags, operationId: 'setAgentDockerPolicy', summary: 'Set or remove an automatic-update window for a locally managed target',
     responses: { '200': dataResponse(success), ...apiErrorResponses },
   }), apiValidator('param', dockerTargetParams), apiValidator('header', operationHeader), apiValidator('json', policyInput), async (c) => {
     const { serverId, target } = c.req.valid('param');
     const input = c.req.valid('json');
-    return c.json({ data: await mutate(c, c.req.valid('header')['idempotency-key'], serverId, target, 'autoUpdate', input, async (tx, actor) => {
+    return c.json({ data: await mutate(c, c.req.valid('header')['idempotency-key'], serverId, `${target}/autoUpdate`, input, async (tx, actor) => {
       await service.policy(tx, serverId, target, input.window, actor);
       return { ok: true as const };
     }) });
@@ -123,8 +137,18 @@ export default defineApiRoutes((app: Application) => {
   }), apiValidator('param', dockerTargetParams), apiValidator('header', operationHeader), apiValidator('json', confirmInput), async (c) => {
     const { serverId, target } = c.req.valid('param');
     const input = c.req.valid('json');
-    return c.json({ data: await mutate(c, c.req.valid('header')['idempotency-key'], serverId, target, 'confirmUpdate', input, async (tx, actor) =>
+    return c.json({ data: await mutate(c, c.req.valid('header')['idempotency-key'], serverId, `${target}/confirmUpdate`, input, async (tx, actor) =>
       ({ id: await service.confirm(tx, serverId, target, input, actor) })) });
+  });
+  router.post('/agentDocker/:serverId/confirmUpdates', ...browser, limitDockerBody(8192), describeRoute({
+    tags, operationId: 'confirmAgentDockerUpdates', summary: 'Atomically confirm exact detected image digests on one server',
+    description: 'All targets must still match the latest eligible candidates. IDs are returned in request order and refer to queued or already-active jobs, not completed updates.',
+    responses: { '200': dataResponse(confirmUpdatesResponse), ...apiErrorResponses },
+  }), apiValidator('param', serverParams), apiValidator('header', operationHeader), apiValidator('json', confirmUpdatesInput), async (c) => {
+    const { serverId } = c.req.valid('param');
+    const input = c.req.valid('json');
+    return c.json({ data: await mutate(c, c.req.valid('header')['idempotency-key'], serverId, 'confirmUpdates', input, async (tx, actor) =>
+      ({ ids: await service.confirmUpdates(tx, serverId, input, actor) })) });
   });
   router.get('/agentDocker/:serverId/executions', ...browser, describeRoute({
     tags, operationId: 'listScopedAgentDockerExecutions', summary: 'List Docker updates for a visible server',

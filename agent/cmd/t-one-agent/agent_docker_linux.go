@@ -17,6 +17,7 @@ import (
 
 const dockerHelperSocket = "/run/t-one-agent-docker.sock"
 const dockerMaxBody = 16 << 10
+const dockerCandidateHeader = "X-T-One-Docker-Candidate-Image"
 
 type dockerLocalClient struct{ http *http.Client }
 
@@ -40,7 +41,7 @@ func newDockerLocalClient() dockerLocalClient {
 
 func (c dockerLocalClient) close() { c.http.CloseIdleConnections() }
 
-func (c dockerLocalClient) request(ctx context.Context, method, path string, input, output any) error {
+func (c dockerLocalClient) request(ctx context.Context, method, path string, input, output any, candidateImage bool) error {
 	var body io.Reader
 	if input != nil {
 		encoded, err := json.Marshal(input)
@@ -53,6 +54,9 @@ func (c dockerLocalClient) request(ctx context.Context, method, path string, inp
 	if err != nil {
 		return err
 	}
+	if candidateImage {
+		req.Header.Set(dockerCandidateHeader, "true")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -61,18 +65,23 @@ func (c dockerLocalClient) request(ctx context.Context, method, path string, inp
 	if resp.StatusCode != http.StatusOK {
 		return errors.New("Docker 助手暂不可用")
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, dockerMaxBody+1))
-	if err != nil || len(raw) > dockerMaxBody {
+	limit := dockerMaxBody
+	if candidateImage {
+		// 16 条记录均附带候选标签时仍可完整读取快照。
+		limit = 24 << 10
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	if err != nil || len(raw) > limit {
 		return errors.New("Docker 助手响应无效")
 	}
 	return json.Unmarshal(raw, output)
 }
 
-func (c dockerLocalClient) snapshot(ctx context.Context) client.DockerSnapshot {
+func (c dockerLocalClient) snapshot(ctx context.Context, candidateImage bool) client.DockerSnapshot {
 	ctx, cancel := context.WithTimeout(ctx, 55*time.Second)
 	defer cancel()
 	var snapshot client.DockerSnapshot
-	if err := c.request(ctx, http.MethodGet, "/v1/snapshot", nil, &snapshot); err != nil {
+	if err := c.request(ctx, http.MethodGet, "/v1/snapshot", nil, &snapshot, candidateImage); err != nil {
 		availability := "unavailable"
 		if errors.Is(err, os.ErrNotExist) {
 			availability = "disabled"
@@ -86,7 +95,7 @@ func (c dockerLocalClient) update(ctx context.Context, job client.DockerJob) *cl
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	var result client.DockerResult
-	if c.request(ctx, http.MethodPost, "/v1/update", job, &result) != nil || result.ID != job.ID {
+	if c.request(ctx, http.MethodPost, "/v1/update", job, &result, false) != nil || result.ID != job.ID {
 		return nil
 	}
 	return &result
