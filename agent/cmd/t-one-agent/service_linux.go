@@ -18,6 +18,7 @@ const daemonUnit = "t-one-agent.service"
 const timerUnit = "t-one-agent-update.timer"
 const updateUnit = "t-one-agent-update.service"
 const updaterName = "t-one-agent-updater"
+const managedUnitHeader = "# Managed by t-one-agent\n"
 
 func executable(p paths) string { return filepath.Join(p.root, "current", "t-one-agent") }
 
@@ -109,6 +110,10 @@ func (app application) install(ctx context.Context) error {
 	if err := app.installExecutable(); err != nil {
 		return err
 	}
+	observeDocker, err := app.installDockerObservation(ctx)
+	if err != nil {
+		return fmt.Errorf("安装 Docker 观察入口：%w", err)
+	}
 	for _, name := range []string{daemonUnit, updateUnit, timerUnit} {
 		if err := writeUnit(filepath.Join(app.paths.units, name), app.unit(name)); err != nil {
 			return err
@@ -116,6 +121,11 @@ func (app application) install(ctx context.Context) error {
 	}
 	if _, err := command(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
+	}
+	if observeDocker {
+		if _, err := command(ctx, "systemctl", "enable", "--now", dockerSocketUnit); err != nil {
+			return err
+		}
 	}
 	if _, err := command(ctx, "systemctl", "enable", "--now", daemonUnit, timerUnit); err != nil {
 		return err
@@ -270,7 +280,7 @@ func copyExecutable(source, dest string) error {
 
 func writeUnit(path, body string) error {
 	if old, err := os.ReadFile(path); err == nil {
-		if !strings.HasPrefix(string(old), "# Managed by t-one-agent\n") {
+		if !strings.HasPrefix(string(old), managedUnitHeader) {
 			return errors.New("拒绝覆盖非 T-One Agent 管理的服务单元")
 		}
 		if string(old) == body {
@@ -298,11 +308,10 @@ func writeUnit(path, body string) error {
 }
 
 func (app application) unit(name string) string {
-	const managed = "# Managed by t-one-agent\n"
 	bin := executable(app.paths)
 	switch name {
 	case daemonUnit:
-		return managed + fmt.Sprintf(`[Unit]
+		return managedUnitHeader + fmt.Sprintf(`[Unit]
 Description=T-One host agent
 Wants=network-online.target
 After=network-online.target
@@ -332,7 +341,7 @@ RestartSec=3
 WantedBy=multi-user.target
 `, bin, serviceAccount, serviceAccount)
 	case updateUnit:
-		return managed + fmt.Sprintf(`[Unit]
+		return managedUnitHeader + fmt.Sprintf(`[Unit]
 Description=T-One Agent signed update
 After=network-online.target
 
@@ -346,7 +355,7 @@ PrivateTmp=yes
 TimeoutStartSec=5min
 `, filepath.Join(app.paths.root, updaterName))
 	case timerUnit:
-		return managed + `[Unit]
+		return managedUnitHeader + `[Unit]
 Description=Check assigned T-One Agent update
 
 [Timer]
@@ -363,7 +372,16 @@ WantedBy=timers.target
 }
 
 func (app application) uninstall(ctx context.Context) error {
-	for _, name := range []string{timerUnit, updateUnit, daemonUnit} {
+	for _, name := range []string{dockerSocketUnit, dockerServiceUnit, timerUnit, updateUnit, daemonUnit} {
+		if name == dockerSocketUnit || name == dockerServiceUnit {
+			owned, err := app.ownsDockerUnit(name)
+			if err != nil {
+				return err
+			}
+			if !owned {
+				continue
+			}
+		}
 		file := filepath.Join(app.paths.units, name)
 		data, err := os.ReadFile(file)
 		if errors.Is(err, os.ErrNotExist) {
@@ -372,11 +390,11 @@ func (app application) uninstall(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !strings.HasPrefix(string(data), "# Managed by t-one-agent\n") {
+		if !strings.HasPrefix(string(data), managedUnitHeader) {
 			return errors.New("拒绝卸载非 T-One Agent 管理的服务单元")
 		}
 		args := []string{"stop", name}
-		if name == daemonUnit || name == timerUnit {
+		if name == daemonUnit || name == timerUnit || name == dockerSocketUnit {
 			args = []string{"disable", "--now", name}
 		}
 		if _, err := command(ctx, "systemctl", args...); err != nil {

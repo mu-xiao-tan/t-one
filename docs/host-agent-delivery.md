@@ -117,7 +117,7 @@ Agent 与 T-One 应用独立发布。仅在后文平台矩阵验收后声明发�
 
    发布包下载可使用本次更新命令剩余的时间（整次命令的上下文上限为四分钟）；不再被发布信息和签名请求的两分钟单次时限截断。超时仍拒绝未完成的压缩包，不会切换版本。
 
-5. 用 `sudo /opt/t-one-agent/current/t-one-agent service uninstall` 移除服务和更新定时器。它保留 `/etc/t-one-agent/` 配置与设备身份及 `/opt/t-one-agent/` 安装目录。要阻止该设备继续上报，还须在服务器详情撤销身份；后台撤销不停止目标机进程。
+5. 用 `sudo /opt/t-one-agent/current/t-one-agent service uninstall` 移除主服务、更新定时器和安装器管理的 Docker 观察入口。它保留 `/etc/t-one-agent/` 配置与设备身份、`/opt/t-one-agent/` 安装目录以及管理员自管的 Docker 助手。要阻止该设备继续上报，还须在服务器详情撤销身份；后台撤销不停止目标机进程。
 
 ### 发布准备
 
@@ -251,7 +251,11 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 
 ### 启用 Docker 观察或换版
 
-仅 Linux。未安装本机助手时仍正常上报主机状态，Docker 显示未启用；Windows 显示不支持。观察不拉取镜像。单次最多 16 个容器，优先记录本机允许名单中的服务；只对名单内的镜像查询注册表摘要。
+仅 Linux。系统级 Docker 已安装（`/usr/bin/docker`、`docker` 组及标准 `/var/run/docker.sock`）时，标准登录和 `service install` 会自动安装只读观察入口；不需要 Nginx、Python、额外脚本或手工建号。Docker 尚未启动时，入口可以先安装，Engine 可用后自动采集。缺少受支持的 Docker 时，Agent 正常安装并上报主机状态；Windows 显示不支持。单次最多 16 个容器，观察不会拉取镜像。
+
+- 安装器管理的助手通过 systemd 动态账号访问 Docker；该账号的 Docker 组权限仅授给助手进程。主 Agent 不直接访问 Docker socket，只从本机助手读取固定快照；助手不接受换版或命令执行请求。观察入口随主 Agent 启停、重启和卸载。
+- 从尚不含观察单元的旧部署签名换版后，可在主机上重新执行标准 `sudo /opt/t-one-agent/current/t-one-agent service install` 补齐单元，不重新绑定。已安装的观察单元随 `current` 使用签名换版后的程序。在 Agent 安装后才安装 Docker 的主机，也通过同一个 `service install` 补齐入口。
+- 检测到管理员已有助手配置或单元时不覆盖、不接管。下面的 Rootless 流程只用于明确授权换版的 Compose 服务，不是普通 Docker 观察的安装步骤。优先报告本机允许名单中的容器，只对该名单的镜像查询注册表摘要。
 
 1. 在目标主机为助手准备独立非 root 账号、该账号自己的 Rootless Docker、`/usr/bin/docker`、Compose v2.39 或更新版及 Buildx。注册表凭据只保留在助手账号的 `~/.docker`。主 Agent 不加入 Docker 组、不挂载 Docker socket。
 2. 由管理员创建 `/etc/t-one-agent-docker/config.json`。配置、Compose 文件及其父目录由 root 拥有，不能是符号链接或允许组／其他用户写入；助手对这些文件只需读取权限。示例中镜像、路径、项目、服务和 UID 必须替换为实际值：
@@ -272,7 +276,7 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
    }
    ```
 
-3. 配置同名的 systemd `.socket` 和 `.service`。Socket 单元使用 `ListenStream=/run/t-one-agent-docker.sock`、`SocketUser=root`、`SocketGroup=t-one-agent`、`SocketMode=0660`、`RemoveOnStop=yes`；服务使用 `User=独立助手账号`、`ExecStart=/opt/t-one-agent/current/t-one-agent docker-helper`、`StateDirectory=t-one-agent-docker`、`StateDirectoryMode=0700`、`TimeoutStopSec=15min`。为 Socket 单元添加 `WantedBy=sockets.target`，仅启用该 Socket。仅观察的 `rootfulObserve` 模式不能设 `allowUpdate: true`；优先接只读 Docker 代理，不给主 Agent 任何 Docker Engine 权限。
+3. 为明确托管的 Rootless 模式配置同名 systemd `.socket` 和 `.service`。若当前启用了安装器管理的观察，先停止并禁用其 `.socket`，确认助手停止后再迁移配置。Socket 单元使用 `ListenStream=/run/t-one-agent-docker.sock`、`SocketUser=root`、`SocketGroup=t-one-agent`、`SocketMode=0660`、`RemoveOnStop=yes`；服务使用 `User=独立助手账号`、`ExecStart=/opt/t-one-agent/current/t-one-agent docker-helper`、`StateDirectory=t-one-agent-docker`、`StateDirectoryMode=0700`、`TimeoutStopSec=15min`。为 Socket 单元添加 `WantedBy=sockets.target`，仅启用该 Socket。管理员自管的 `rootfulObserve` 模式不能设 `allowUpdate: true`，仍不授予主 Agent Docker Engine 权限。
 4. 检查服务属于该 Compose 项目、只有一个现存健康实例、设有健康检查、旧镜像有可在本机验证的不可变摘要。不同时修改 Compose 配置或清理旧镜像。看板「Agent → Docker」可手工确认精确摘要，也可显式启用自动更新，配置 IANA 时区和每日起止时间；允许跨午夜，起点包含、终点不包含。窗口约束开始切换；健康校验和回退可在窗口后结束。变更本机授权配置后重新加载助手；不要在切换中重启助手或删除日志。需要停用时，待在途任务结算后停止并禁用 Socket。
 
 ### 检测与监控口径
@@ -287,6 +291,7 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 - **A26／A27**：真实 Chromium 从检测页面提交两台设备的进程检测，两台分别回报找到 `t-one-agent`；400 像素布局未出现横向溢出。HTTP、TCP 在当前测试网络因 DNS 返回 `198.18.0.0/15` 的代理地址而回报策略拦截／未知；未把这条记录计为公网成功。应用集成测试覆盖异地观测独立入库、部分故障、旧修订及越权写入。
 - **A28**：真实 Linux 进程上报负载、磁盘卷、网卡、磁盘 I/O 和历史来源；应用及 Agent 测试覆盖分钟与回填、历史汇总和 Windows 缺测口径。Windows 标准／兼容构建已交叉编译，未做目标机运行试验。
 - **A29**：实际看板显示未启用助手的状态及 Docker 流程定义、执行入口；测试覆盖摘要确认、时段、状态回执和换版／回退逻辑。当前主机没有 Docker Engine，未进行真实 Docker 切换或回退，不启用业务主机的自动更新。
+- **A29／A03 · 安装器复验**：隔离 Debian 13 amd64（内核 `6.12.118+deb13-cloud-amd64`、systemd 257、Docker 26.1.5）用本分支构建的 `0.1.7-rc.99` 执行标准安装。隔离看板经 HTTPS 收到运行中的真实容器 `t-one-fixture`，镜像 `t-one-fixture:local`，未托管。本地观察不接受更新请求，主 Agent 仍无法直连 Engine。启停、重启和卸载可收回观察入口；Docker、Nginx 的 PID 及设备身份内容未变。缺少 Docker CLI 时安装和卸载仍成功，自管配置在安装和卸载前后字节一致。未执行业务机部署、真实镜像切换或本轮签名换版。
 
 ### 测试渠道自动升级（P12 / A30）
 
