@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
 	"os/user"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"go.yaml.in/yaml/v3"
@@ -36,6 +39,7 @@ func verifySystemDockerSocket() error {
 }
 
 // 系统级换版以单个 root 保护的 Compose 文件为授权边界，不读取其他部署配置。
+// 解析的内容与执行的内容必须来自同一次读取。
 func validateSystemDockerCompose(data []byte) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var document, extra yaml.Node
@@ -96,14 +100,69 @@ func systemComposeFields(node *yaml.Node, parent string) bool {
 }
 
 func validateSystemDockerComposeFile(path string) error {
-	file, err := os.Open(path)
+	data, err := readSystemDockerComposeFile(path)
 	if err != nil {
 		return err
+	}
+	return validateSystemDockerCompose(data)
+}
+
+func readSystemDockerComposeFile(path string) ([]byte, error) {
+	file, err := openJSON(path) // 拒绝末级符号链接、FIFO 和设备文件。
+	if err != nil {
+		return nil, err
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, dockerOutputLimit+1))
 	if err != nil || len(data) > dockerOutputLimit {
-		return errors.New("Compose 文件超过限制或读取失败")
+		return nil, errors.New("Compose 文件超过限制或读取失败")
 	}
-	return validateSystemDockerCompose(data)
+	return data, nil
+}
+
+func approvedSystemDockerCompose(target dockerTargetConfig, image string) (string, error) {
+	data, err := readSystemDockerComposeFile(target.ComposeFile)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != target.ComposeSHA256 {
+		return "", errors.New("Compose 内容与管理员批准的摘要不一致")
+	}
+	if err := validateSystemDockerCompose(data); err != nil {
+		return "", err
+	}
+	if image == "" {
+		return string(data), nil
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return "", err
+	}
+	field := systemComposeValue(document.Content[0], "services")
+	field = systemComposeValue(field, target.Service)
+	field = systemComposeValue(field, "image")
+	repository, digest, pinned := strings.Cut(image, "@")
+	if field == nil || field.Kind != yaml.ScalarNode || !pinned || imageRepository(repository) != imageRepository(target.Image) || !dockerDigest.MatchString(digest) {
+		return "", errors.New("无法固定目标服务的镜像摘要")
+	}
+	field.Value, field.Tag, field.Style = image, "!!str", yaml.DoubleQuotedStyle
+	encoded, err := yaml.Marshal(&document)
+	return string(encoded), err
+}
+
+func systemComposeValue(node *yaml.Node, key string) *yaml.Node {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	var found *yaml.Node
+	for i := 0; i < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			if found != nil {
+				return nil
+			}
+			found = node.Content[i+1]
+		}
+	}
+	return found
 }

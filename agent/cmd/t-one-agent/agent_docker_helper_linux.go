@@ -43,11 +43,12 @@ var (
 )
 
 type dockerTargetConfig struct {
-	Project     string `json:"project"`
-	Service     string `json:"service"`
-	ComposeFile string `json:"composeFile"`
-	Image       string `json:"image"`
-	AllowUpdate bool   `json:"allowUpdate"`
+	Project       string `json:"project"`
+	Service       string `json:"service"`
+	ComposeFile   string `json:"composeFile"`
+	ComposeSHA256 string `json:"composeSha256,omitempty"`
+	Image         string `json:"image"`
+	AllowUpdate   bool   `json:"allowUpdate"`
 }
 
 type dockerHelperConfigFile struct {
@@ -56,8 +57,12 @@ type dockerHelperConfigFile struct {
 	Targets []dockerTargetConfig `json:"targets"`
 }
 
+func canonicalDockerPath(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsAny(path, ",\r\n")
+}
+
 func trustedDockerPath(path string, finalDirectory bool) error {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, ",\r\n") {
+	if !canonicalDockerPath(path) {
 		return errors.New("Docker 助手要求绝对且规范的本机路径")
 	}
 	for current := path; ; current = filepath.Dir(current) {
@@ -112,7 +117,11 @@ func loadDockerHelperConfig(allowSystem bool) (dockerHelperConfigFile, error) {
 			(target.AllowUpdate && cfg.Mode == "rootfulObserve") {
 			return zero, errors.New("Docker 本地允许名单或更新设置无效")
 		}
-		if err := trustedDockerPath(target.ComposeFile, false); err != nil {
+		if target.ComposeSHA256 != "" {
+			if cfg.Mode != dockerSystemMode || !dockerHex.MatchString(target.ComposeSHA256) || !canonicalDockerPath(target.ComposeFile) {
+				return zero, errors.New("固定 Compose 摘要只适用于系统级 Docker，且必须指定规范路径和 SHA-256")
+			}
+		} else if err := trustedDockerPath(target.ComposeFile, false); err != nil {
 			return zero, err
 		}
 		seen[key] = true
