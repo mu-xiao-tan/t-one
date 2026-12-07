@@ -28,6 +28,7 @@ const (
 	dockerBinary       = "/usr/bin/docker"
 	dockerMaxRows      = 16
 	dockerOutputLimit  = 1 << 20
+	dockerSystemMode   = "rootfulManaged"
 )
 
 var (
@@ -76,7 +77,7 @@ func trustedDockerPath(path string, finalDirectory bool) error {
 	}
 }
 
-func loadDockerHelperConfig() (dockerHelperConfigFile, error) {
+func loadDockerHelperConfig(allowSystem bool) (dockerHelperConfigFile, error) {
 	var zero dockerHelperConfigFile
 	if err := trustedDockerPath(dockerHelperConfig, false); err != nil {
 		return zero, err
@@ -85,12 +86,21 @@ func loadDockerHelperConfig() (dockerHelperConfigFile, error) {
 	if err != nil {
 		return zero, err
 	}
-	if cfg.Mode == "rootless" {
+	switch cfg.Mode {
+	case "rootless":
 		if !dockerUserSocket.MatchString(cfg.Socket) || cfg.Socket != fmt.Sprintf("/run/user/%d/docker.sock", os.Geteuid()) {
 			return zero, errors.New("Rootless 模式必须使用助手账号自己的 Docker Unix socket")
 		}
-	} else if cfg.Mode != "rootfulObserve" || !filepath.IsAbs(cfg.Socket) || filepath.Clean(cfg.Socket) != cfg.Socket || strings.ContainsAny(cfg.Socket, "\r\n") {
-		return zero, errors.New("Docker 助手模式或本机 socket 配置无效")
+	case dockerSystemMode:
+		if !allowSystem || cfg.Socket != dockerEngineSocket {
+			return zero, errors.New("系统级更新必须由标准安装器启动并使用系统 Docker socket")
+		}
+	case "rootfulObserve":
+		if !filepath.IsAbs(cfg.Socket) || filepath.Clean(cfg.Socket) != cfg.Socket || strings.ContainsAny(cfg.Socket, "\r\n") {
+			return zero, errors.New("Docker 观察 socket 配置无效")
+		}
+	default:
+		return zero, errors.New("Docker 助手模式无效")
 	}
 	if len(cfg.Targets) > dockerMaxRows {
 		return zero, errors.New("Docker 本地允许名单最多 16 项")
@@ -99,7 +109,7 @@ func loadDockerHelperConfig() (dockerHelperConfigFile, error) {
 	for _, target := range cfg.Targets {
 		key := target.Project + "\x00" + target.Service
 		if seen[key] || !dockerProject.MatchString(target.Project) || !dockerName.MatchString(target.Service) || len(target.Image) > 255 || !dockerTagged.MatchString(target.Image) ||
-			(target.AllowUpdate && cfg.Mode != "rootless") {
+			(target.AllowUpdate && cfg.Mode == "rootfulObserve") {
 			return zero, errors.New("Docker 本地允许名单或更新设置无效")
 		}
 		if err := trustedDockerPath(target.ComposeFile, false); err != nil {
@@ -151,8 +161,15 @@ type dockerHelper struct {
 	registry    [dockerMaxRows]dockerRegistryCheck
 }
 
+func (h *dockerHelper) allowsUpdates() bool {
+	return !h.observeOnly && (h.cfg.Mode == "rootless" || h.cfg.Mode == dockerSystemMode)
+}
+
 func (app application) runDockerHelper(ctx context.Context, args []string) error {
 	managed := len(args) == 1 && args[0] == "--managed-observe"
+	// 保留原启动参数，二进制回退时旧版本仍可只读观察。
+	system := managed && os.Getenv("T_ONE_DOCKER_SYSTEM_MANAGED") == "1"
+	observe := managed && !system
 	if (!managed && len(args) != 0) || os.Geteuid() == 0 || os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || os.Getenv("LISTEN_FDS") != "1" {
 		return errors.New("Docker 助手必须以独立非 root 账号由系统的 socket 单元启动")
 	}
@@ -161,12 +178,24 @@ func (app application) runDockerHelper(ctx context.Context, args []string) error
 		return errors.New("Docker 助手不能与主 Agent 共用系统账号")
 	}
 	cfg := dockerHelperConfigFile{Mode: "rootfulObserve", Socket: dockerEngineSocket}
-	if !managed {
-		cfg, err = loadDockerHelperConfig()
+	if !observe {
+		cfg, err = loadDockerHelperConfig(system)
 		if err != nil {
 			return err
 		}
+		if system && cfg.Mode != dockerSystemMode {
+			return errors.New("系统级助手只接受系统级更新配置")
+		}
+		if system {
+			if err := verifySystemDockerSocket(); err != nil {
+				return err
+			}
+		}
 		state, err := os.Lstat(dockerHelperState)
+		if system {
+			// DynamicUser 的 StateDirectory 在 systemd 的挂载命名空间中受保护。
+			state, err = os.Stat(dockerHelperState)
+		}
 		if err != nil {
 			return err
 		}
@@ -192,8 +221,8 @@ func (app application) runDockerHelper(ctx context.Context, args []string) error
 	}
 	registryCtx, stopRegistry := context.WithCancel(ctx)
 	defer stopRegistry()
-	h := &dockerHelper{cfg: cfg, runner: dockerCLI{cfg.Socket, home}, journalPath: filepath.Join(dockerHelperState, "journal.json"), observeOnly: managed, registryCtx: registryCtx}
-	if !managed {
+	h := &dockerHelper{cfg: cfg, runner: dockerCLI{cfg.Socket, home}, journalPath: filepath.Join(dockerHelperState, "journal.json"), observeOnly: observe, registryCtx: registryCtx}
+	if h.allowsUpdates() {
 		if err := h.recover(ctx); err != nil {
 			return err
 		}
@@ -235,7 +264,7 @@ func (h *dockerHelper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
 		defer cancel()
 		_ = json.NewEncoder(w).Encode(h.snapshot(ctx, r.Header.Get(dockerCandidateHeader) == "true"))
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/update" && !h.observeOnly:
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/update" && h.allowsUpdates():
 		var job client.DockerJob
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 		d.DisallowUnknownFields()

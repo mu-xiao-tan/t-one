@@ -60,7 +60,7 @@ func TestDockerHelperRejectsRemoteCommandsAndStaleJobReplays(t *testing.T) {
 		t.Fatalf("未知、过期任务或重放不应调用 Docker：%v", args)
 		return nil, nil
 	})
-	helper := dockerHelper{runner: neverDocker, journalPath: journal}
+	helper := dockerHelper{cfg: dockerHelperConfigFile{Mode: "rootless"}, runner: neverDocker, journalPath: journal}
 	request := func(body string) *httptest.ResponseRecorder {
 		t.Helper()
 		result := httptest.NewRecorder()
@@ -311,11 +311,12 @@ func TestDockerDispatchRevalidatesScheduledDigest(t *testing.T) {
 		initialDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(manifest))
 		target := dockerTargetConfig{Project: "app", Service: "web", Image: "nginx:stable", ComposeFile: "/etc/passwd", AllowUpdate: true}
 		calls := 0
+		slowCompose := false
 		helper := dockerHelper{
 			cfg:         dockerHelperConfigFile{Mode: "rootless", Targets: []dockerTargetConfig{target}},
 			journalPath: filepath.Join(t.TempDir(), "journal.json"),
 			registryCtx: t.Context(),
-			runner: dockerFake(func(_ context.Context, _, _ string, args ...string) ([]byte, error) {
+			runner: dockerFake(func(ctx context.Context, _, _ string, args ...string) ([]byte, error) {
 				switch strings.Join(args[:2], " ") {
 				case "version --format":
 					return []byte("29.1.3"), nil
@@ -329,6 +330,10 @@ func TestDockerDispatchRevalidatesScheduledDigest(t *testing.T) {
 				case "image inspect":
 					return json.Marshal(dockerImageState{ID: imageID, OS: "linux", Architecture: runtime.GOARCH, RepoDigests: []string{"nginx@" + oldDigest}})
 				case "compose --ansi":
+					if slowCompose {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
 					switch args[len(args)-1] {
 					case "web":
 						return []byte(`{"services":{"web":{"image":"nginx:stable"}}}`), nil
@@ -349,6 +354,13 @@ func TestDockerDispatchRevalidatesScheduledDigest(t *testing.T) {
 		if len(got.Containers) != 1 || got.Containers[0].Eligibility != "eligible" || got.Containers[0].RemoteDigest == nil || *got.Containers[0].RemoteDigest != initialDigest || calls != 1 {
 			t.Fatalf("本机应先报告一个缓存中的可更新候选：次数=%d，快照=%+v", calls, got)
 		}
+		slowCompose = true
+		pending := helper.snapshot(t.Context(), true)
+		if len(pending.Containers) != 1 || pending.Containers[0].Eligibility != "digestUnavailable" ||
+			pending.Containers[0].ContainerID != containerID || pending.Containers[0].SourceID != imageID {
+			t.Fatalf("Compose 校验超时不得丢失已确认目标或永久拒绝更新：%+v", pending)
+		}
+		slowCompose = false
 		manifest = []byte(fmt.Sprintf(`{"config":{"digest":%q}}`, "sha256:"+strings.Repeat("e", 64)))
 		job := client.DockerJob{ID: "6810b36b-0f3d-4197-a932-67ac1c99fc95", Target: got.Containers[0].Target,
 			ContainerID: containerID, SourceID: imageID, Digest: initialDigest, Deadline: time.Now().Add(time.Minute)}

@@ -94,12 +94,12 @@ func (h *dockerHelper) execute(job client.DockerJob) (client.DockerResult, error
 		return finish("expired", "expired")
 	}
 	target, ok := h.configured(job.Target)
-	if !ok || !target.AllowUpdate || h.cfg.Mode != "rootless" {
+	if !ok || !target.AllowUpdate || !h.allowsUpdates() {
 		return finish("failed", "preconditionChanged")
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), job.Deadline)
 	defer cancel()
-	if !h.rootless(ctx) {
+	if !h.matchesEngine(ctx) {
 		return finish("failed", "preconditionChanged")
 	}
 	state, err := h.serviceState(ctx, target)
@@ -202,6 +202,11 @@ func (h *dockerHelper) compose(ctx context.Context, target dockerTargetConfig, i
 	if err := trustedDockerPath(target.ComposeFile, false); err != nil {
 		return nil, err
 	}
+	if h.cfg.Mode == dockerSystemMode {
+		if err := validateSystemDockerComposeFile(target.ComposeFile); err != nil {
+			return nil, err
+		}
+	}
 	dir := filepath.Dir(target.ComposeFile)
 	args := []string{"compose", "--ansi", "never", "--project-directory", dir, "--project-name", target.Project, "--file", target.ComposeFile}
 	stdin := ""
@@ -287,13 +292,13 @@ func (h *dockerHelper) recover(ctx context.Context) error {
 		return err
 	}
 	target, ok := h.configured(j.Active.Job.Target)
-	if !ok || !target.AllowUpdate || h.cfg.Mode != "rootless" {
+	if !ok || !target.AllowUpdate || !h.allowsUpdates() {
 		return errors.New("Docker 助手等待管理员恢复中断的更新；保留原本机预写日志")
 	}
 	check, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if !h.rootless(check) {
-		return errors.New("无法恢复中断的 Docker 更新；Rootless Engine 不可用")
+	if !h.matchesEngine(check) {
+		return errors.New("无法恢复中断的 Docker 更新；授权的 Docker Engine 不可用")
 	}
 	state, inspectErr := h.serviceState(check, target)
 	job := j.Active.Job

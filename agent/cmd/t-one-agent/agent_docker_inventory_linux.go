@@ -225,7 +225,7 @@ func (h *dockerHelper) snapshot(ctx context.Context, candidateImage bool) client
 	if _, err := h.runner.run(ctx, "", "", "version", "--format", "{{.Server.Version}}"); err != nil {
 		return result
 	}
-	if h.cfg.Mode == "rootless" && !h.rootless(ctx) {
+	if h.allowsUpdates() && !h.matchesEngine(ctx) {
 		return result
 	}
 	raw, err := h.runner.run(ctx, "", "", "container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}", "--last", "17")
@@ -308,6 +308,10 @@ func (h *dockerHelper) snapshot(ctx context.Context, candidateImage bool) client
 func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, state dockerContainerState, index int, candidateImage bool) {
 	target := h.cfg.Targets[index]
 	image, err := h.inspectImage(ctx, row.SourceID)
+	if ctx.Err() != nil && target.AllowUpdate && h.allowsUpdates() {
+		row.Eligibility = "digestUnavailable"
+		return
+	}
 	if err != nil || image.ID != row.SourceID || image.OS != "linux" || image.Architecture != runtime.GOARCH {
 		row.Eligibility = "unsupportedService"
 		return
@@ -331,7 +335,7 @@ func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, 
 		row.InstalledDigest = &installed
 	}
 	switch {
-	case !target.AllowUpdate || h.cfg.Mode != "rootless" || h.observeOnly:
+	case !target.AllowUpdate || !h.allowsUpdates():
 		row.Eligibility = "unmanaged"
 	case row.Status != "running":
 		row.Eligibility = "notRunning"
@@ -342,7 +346,12 @@ func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, 
 	case candidate == nil:
 		row.Eligibility = "digestUnavailable"
 	case !h.validCompose(ctx, target, state):
-		row.Eligibility = "unsupportedService"
+		if ctx.Err() != nil {
+			// 超时不是资格已改变。保留队列，下一次快照重新检查。
+			row.Eligibility = "digestUnavailable"
+		} else {
+			row.Eligibility = "unsupportedService"
+		}
 	case installed == "" && candidate.ImageID != row.SourceID:
 		row.Eligibility = "unsupportedService"
 	case candidate.ImageID == row.SourceID:
@@ -352,16 +361,16 @@ func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, 
 	}
 }
 
-func (h *dockerHelper) rootless(ctx context.Context) bool {
+func (h *dockerHelper) matchesEngine(ctx context.Context) bool {
 	data, err := h.runner.run(ctx, "", "", "info", "--format", "{{json .SecurityOptions}}")
 	var opts []string
-	if err != nil || json.Unmarshal(data, &opts) != nil {
+	if err != nil || json.Unmarshal(data, &opts) != nil || opts == nil {
 		return false
 	}
 	for _, option := range opts {
 		if option == "name=rootless" {
-			return true
+			return h.cfg.Mode == "rootless"
 		}
 	}
-	return false
+	return h.cfg.Mode == dockerSystemMode
 }
