@@ -48,7 +48,11 @@ type dockerRegistryCheck struct {
 
 func dockerTargetKey(target dockerTargetConfig) string {
 	// 更换本机部署路径或镜像授权后，旧看板策略和任务不适用。
-	digest := sha256.Sum256([]byte(target.Project + "\x00" + target.Service + "\x00" + target.ComposeFile + "\x00" + taggedImage(target.Image)))
+	identity := target.Project + "\x00" + target.Service + "\x00" + target.ComposeFile + "\x00" + taggedImage(target.Image)
+	if target.ComposeSHA256 != "" {
+		identity += "\x00" + target.ComposeSHA256
+	}
+	digest := sha256.Sum256([]byte(identity))
 	return hex.EncodeToString(digest[:])
 }
 

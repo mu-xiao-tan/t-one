@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -45,5 +49,36 @@ func TestDockerObservationDoesNotExposeUpdateEndpoint(t *testing.T) {
 		if res.Code != http.StatusNotFound {
 			t.Fatalf("%s 不应提供更新端点，实际返回 HTTP %d", mode, res.Code)
 		}
+	}
+}
+
+func TestDockerSystemComposeExecutesOnlyApprovedBytes(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "compose.yaml")
+	const original = "services:\n  web:\n    image: nginx:stable\n    volumes: ['./data:/data']\n  worker:\n    image: nginx:stable\n"
+	if err := os.WriteFile(file, []byte(original), 0664); err != nil {
+		t.Fatal(err)
+	}
+	ref := "docker.io/library/nginx@sha256:" + strings.Repeat("a", 64)
+	target := dockerTargetConfig{Project: "fixture", Service: "web", ComposeFile: file, Image: "nginx:stable", ComposeSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(original)))}
+	calls := 0
+	helper := dockerHelper{cfg: dockerHelperConfigFile{Mode: dockerSystemMode}, runner: dockerFake(func(_ context.Context, cwd, document string, args ...string) ([]byte, error) {
+		calls++
+		if cwd != "" || strings.Contains(strings.Join(args, " "), file) || !strings.Contains(strings.Join(args, " "), "--project-directory "+dir+" --project-name fixture --env-file /dev/null --file -") {
+			t.Fatalf("Compose must read approved stdin using the original project directory: %q %v", cwd, args)
+		}
+		if !strings.Contains(document, ref) || strings.Count(document, "nginx:stable") != 1 || !strings.Contains(document, "./data:/data") {
+			t.Fatalf("unexpected Compose payload: %s", document)
+		}
+		return nil, nil
+	})}
+	if _, err := helper.compose(t.Context(), target, ref, "config", "--hash=web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(original+"# changed after authorization\n"), 0664); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := helper.compose(t.Context(), target, ref, "up", "web"); err == nil || calls != 1 {
+		t.Fatalf("changed source was executed, calls=%d, err=%v", calls, err)
 	}
 }

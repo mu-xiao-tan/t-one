@@ -182,6 +182,17 @@ func (h *dockerHelper) serviceState(ctx context.Context, target dockerTargetConf
 }
 
 func dockerComposeFingerprint(target dockerTargetConfig) (string, error) {
+	if target.ComposeSHA256 != "" {
+		data, err := readSystemDockerComposeFile(target.ComposeFile)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(data)
+		if fmt.Sprintf("%x", sum[:]) != target.ComposeSHA256 {
+			return "", errors.New("Compose 文件已变更，须重新授权")
+		}
+		return target.ComposeSHA256, nil
+	}
 	if err := trustedDockerPath(target.ComposeFile, false); err != nil {
 		return "", err
 	}
@@ -199,6 +210,15 @@ func dockerComposeFingerprint(target dockerTargetConfig) (string, error) {
 }
 
 func (h *dockerHelper) compose(ctx context.Context, target dockerTargetConfig, image string, arguments ...string) ([]byte, error) {
+	if h.cfg.Mode == dockerSystemMode && target.ComposeSHA256 != "" {
+		payload, err := approvedSystemDockerCompose(target, image)
+		if err != nil {
+			return nil, err
+		}
+		dir := filepath.Dir(target.ComposeFile)
+		args := []string{"compose", "--ansi", "never", "--project-directory", dir, "--project-name", target.Project, "--env-file", "/dev/null", "--file", "-"}
+		return h.runner.run(ctx, "", payload, append(args, arguments...)...)
+	}
 	if err := trustedDockerPath(target.ComposeFile, false); err != nil {
 		return nil, err
 	}
