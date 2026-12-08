@@ -97,6 +97,16 @@ const zhCN: AppResource = {
     tagline: '服务器资源，一处看清；日常维护，心中有数。',
     hideIntro: '隐藏看板介绍',
     showIntro: '显示看板介绍',
+    monitoring: {
+      title: '监控速览',
+      hosts: '服务器',
+      pickCheck: '检测项目',
+      latestValue: '最新报告',
+      latestCheck: '最近收到结果',
+      openCheck: '查看检测详情',
+      chartHint: '最近 24 小时。折线表示平均值，断线表示没有采样。',
+      range: '最近 24 小时',
+    },
     renewals: {
       title: '续费概览',
       records: '待处理续费',

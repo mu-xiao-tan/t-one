@@ -52,7 +52,6 @@ export default function AgentChecksPage() {
       ) : undefined} />
       {!view.can ? <AccessFeedback access={view} /> : read.error || !read.data ? <ReadFeedback error={read.error} retry={read.reload} /> : (
         <>
-          <CheckTrendOverview checks={read.data.data} />
           <DataTable columns={columns} data={read.data.data} getRowId={({ id }) => id} manualPagination paginationState={state}
             rowCount={read.data.meta.total} pageSizeOptions={[checkPageSize]} showSelectedCount={false} emptyMessage={t('agentChecks.empty')} pinActions
             onPaginationChange={(updater) => {
@@ -65,6 +64,7 @@ export default function AgentChecksPage() {
                 <div className='flex flex-wrap items-center gap-2 text-xs'><CheckBadge status={original.status} />{t('agentChecks.visibleAgentCount', { count: original.recipients.length })}</div>
               </div>
             )} />
+          <CheckTrendOverview checks={read.data.data} />
         </>
       )}
       {view.can && configure.can && targets.error ? <ReadFeedback error={targets.error} retry={targets.reload} /> : null}
