@@ -12,8 +12,7 @@ import { Input } from '#components/ui/input';
 import { AccessFeedback, OverlayCancel, ReadFeedback, SignInAgain } from '../inventory/feedback.js';
 import { useInventoryAccess } from '../inventory/model.js';
 import { CheckFields } from './fields.js';
-import { checkDraft, checkValues, targetFields, type CheckDraft } from './form-values.js';
-import { LegacyTargets } from './legacy.js';
+import { checkDraft, checkValues, type CheckDraft } from './form-values.js';
 import { checkApi, checkError, checkPath, useCheckMutation, useCheckRead, useConfigureChecks, type Candidate, type Check, type WithData } from './model.js';
 
 export default function AgentCheckForm() {
@@ -40,7 +39,6 @@ function EditCheck({ title, check, candidates }: { readonly title: string; reado
   const revisionId = useId();
   const [initial, setInitial] = useState(() => ({ fields: checkDraft(check), revision: check?.revision }));
   const [draft, setDraft] = useState<CheckDraft>(initial.fields);
-  const [legacy, setLegacy] = useState(false);
   const [originalRevision, setOriginalRevision] = useState('');
   const save = useCheckMutation(check?.id, check ? 'PATCH' : 'POST', 'edit');
   const recovering = save.pending && !save.attempt;
@@ -71,13 +69,6 @@ function EditCheck({ title, check, candidates }: { readonly title: string; reado
             : violation.field.startsWith('target.path') ? t('agentChecks.pathHint')
               : violation.field.startsWith('target.statusMax') && Number(draft.statusMax) < Number(draft.statusMin) ? t('agentChecks.reversedStatus')
                 : t('agentChecks.invalidField')}>
-        {!check && candidates.length > 0 && !retry ? <div className='rounded-md border bg-muted/30 p-3'>
-          <Button type='button' variant='ghost' aria-expanded={legacy} disabled={save.busy} onClick={() => setLegacy(!legacy)}>{t('agentChecks.importLegacy')}</Button>
-          {legacy ? <LegacyTargets servers={candidates} onChoose={({ label, target }, serverId) => {
-            setDraft((previous) => ({ ...previous, ...targetFields(target), label, serverIds: [serverId] }));
-            setLegacy(false);
-          }} /> : null}
-        </div> : null}
         <fieldset disabled={save.busy || Boolean(retry)}><CheckFields draft={draft} change={(patch) => setDraft((previous) => ({ ...previous, ...patch }))} servers={servers} /></fieldset>
         {recovering ? check ? <Field>
           <FieldLabel htmlFor={revisionId}>{t('agentChecks.originalRevision')}</FieldLabel>

@@ -39,7 +39,6 @@ export interface CheckValues { label: string; target: CheckTarget; intervalSecon
 export type CheckWrite = CheckValues | (CheckValues & { expectedRevision: number }) | { enabled: boolean; expectedRevision: number } | { expectedRevision: number };
 export interface RetireLegacy { expectedRevision: number; expectedPolicyRevision: number; legacyKey: string }
 export interface CheckNotification { expectedRevision: number; notify: boolean }
-export interface LegacyCheck { label: string; target: CheckTarget }
 export type WithData<T> = { data: T };
 export type CheckList<T> = { data: T[]; meta: { total: number; page: number; pageSize: number } };
 

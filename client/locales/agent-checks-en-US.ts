@@ -41,12 +41,6 @@ const agentChecks = {
   enabled: 'Enabled',
   agentsHint: 'Choose at least one Agent. Each Agent runs only its assigned checks. Selected: {{count}} of up to {{maximum}}.',
   noTargets: 'No bound Agents are available in your Configure scope.',
-  importLegacy: 'Copy from legacy monitoring',
-  legacyHint: 'Copy one old target into the draft. The old target keeps running until you verify the new check and explicitly retire the original in the check details.',
-  legacyEmpty: 'No compatible targets were found in this Agent’s legacy policy.',
-  legacyTarget: 'Legacy check target',
-  legacySelect: 'Choose a target',
-  legacyUse: 'Use this target',
   retirement: {
     action: 'Retire legacy target',
     confirm: 'Stop the legacy target {{target}} on {{server}}? The verified independent check stays enabled, and existing alert preferences carry over.',
