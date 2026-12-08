@@ -90,7 +90,7 @@ describe('app client routes', () => {
         { name: 'servers-detail-dockers-new', authorizedAs: 'infraBook.dockers' },
       ] : [page])),
       ...['agentOverview', 'agentChartNew', 'agentChartEdit', 'agentHealth', 'agentMonitoring', 'agentChecks',
-        'agentCheckNew', 'agentCheckEdit', 'agentCheckDetail', 'agentDocker', 'agentOperations']
+        'agentCheckNew', 'agentCheckEdit', 'agentCheckDetail', 'agentOperations']
         .map((name) => ({ name, authorizedAs: 'infraBook.servers' })),
       { name: 'inventoryReminderDigest', authorizedAs: null },
       { name: 'settingsHome', authorizedAs: null },
@@ -179,10 +179,11 @@ describe('app client routes', () => {
       });
   });
 
-  it('only advertises the four runtime monitoring pages and retains the legacy entry URLs', () => {
-    const group = resolveRoutes().routes.find(({ name }) => name === 'agentNavigation');
+  it('only advertises the three runtime monitoring pages and retains the legacy entry URLs', () => {
+    const { routes } = resolveRoutes();
+    const group = routes.find(({ name }) => name === 'agentNavigation');
     expect(group?.children?.filter(({ navigation }) => navigation).map(({ path }) => path)).toEqual([
-      '/agents', '/agents/monitoring', '/agents/checks', '/agents/docker',
+      '/agents', '/agents/monitoring', '/agents/checks',
     ]);
     expect(group?.children?.filter(({ name }) => name === 'agentHealth' || name === 'agentOperations').map(({ path, auth }) => ({ path, auth }))).toEqual([
       { path: '/agents/health', auth: 'required' }, { path: '/agents/operations', auth: 'required' },

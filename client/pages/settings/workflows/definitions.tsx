@@ -18,9 +18,7 @@ export default function WorkflowDefinitionsPage() {
   const read = useListData<WithData<readonly LifecycleDescriptionView[]>>('hostAgentWorkflows/definitions', { identity });
   const definitions = read.error ? [] : read.data?.data ?? [];
   const active = definitions.find(({ description }) => description.name === selected);
-  const docker = active?.description.key === 'agentDockerUpdate';
-  const definitionTitle = (key: string) => key === 'agentDockerUpdate' ? t('agentDocker.workflow.title')
-    : t(`hostAgents.workflow.definition.${key}`, { defaultValue: key });
+  const definitionTitle = (key: string) => t(`hostAgents.workflow.definition.${key}`, { defaultValue: key });
   return (
     <SettingsModulePage>
       <WorkflowDefinitionList
@@ -45,12 +43,11 @@ export default function WorkflowDefinitionsPage() {
             direction='DOWN'
             autoHeight
             controls
-            exitStates={docker ? ['rolledBack', 'failed', 'expired']
-              : active.description.key === 'hostAgentUpdate' ? ['rolledBack', 'failed'] : ['revoked']}
-            stateLabel={(state) => t(docker ? `agentDocker.job.${state.name}` : `hostAgents.workflow.state.${state.name}`, { defaultValue: state.title })}
-            transitionLabel={(transition) => t(docker ? `agentDocker.workflow.transition.${transition.name}` : `hostAgents.history.action.${transition.name}`, { defaultValue: transition.title })}
+            exitStates={active.description.key === 'hostAgentUpdate' ? ['rolledBack', 'failed'] : ['revoked']}
+            stateLabel={(state) => t(`hostAgents.workflow.state.${state.name}`, { defaultValue: state.title })}
+            transitionLabel={(transition) => t(`hostAgents.history.action.${transition.name}`, { defaultValue: transition.title })}
             stateKind={(state) => state.name === active.description.initial ? 'start'
-              : ['revoked', 'replaced', 'paused', 'rolledBack', 'failed', 'expired'].includes(state.name) ? 'negative'
+              : ['revoked', 'replaced', 'paused', 'rolledBack', 'failed'].includes(state.name) ? 'negative'
               : state.final ? 'success' : 'work'}
           />
         </CardContent>

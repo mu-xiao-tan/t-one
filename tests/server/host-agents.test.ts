@@ -105,7 +105,6 @@ test('enrolls at most once, invalidates replaced, expired and revoked invitation
   expect(await definitions.json()).toMatchObject({ data: expect.arrayContaining([
     { description: expect.objectContaining({ key: 'hostAgentBinding', initial: 'invited' }), parameters: {}, diagram: expect.any(String) },
     { description: expect.objectContaining({ key: 'hostAgentUpdate', initial: 'waiting' }), parameters: {}, diagram: expect.any(String) },
-    { description: expect.objectContaining({ key: 'agentDockerUpdate', initial: 'waiting' }), parameters: {}, diagram: expect.stringContaining('waiting') },
   ]) });
   expect(await (await admin.fetch('/hostAgentWorkflows/executions?pageSize=1')).json()).toMatchObject({ data: expect.any(Array), meta: { page: 1, pageSize: 1, total: 9 } });
 });
@@ -428,7 +427,7 @@ test('keeps expanded minute history separate from latest data and compacts only 
     { key: 'load', name: 'load' }, { key: totalKey, name: totalKey },
     ...['volume', 'network', 'disk'].flatMap((kind) => dimensions.map(({ id, name }) => ({ key: `${kind}:${id}`, name }))),
   ]));
-  expect(await (await read(totalKey, 1)).json()).toMatchObject({ data: { telemetryHistory: { points: [{
+  expect(await (await read(totalKey, 1)).json()).toMatchObject({ data: { telemetryHistory: { points: [totalPoint, {
     at: fullSample.at, spanSeconds: 60, metrics: [
       { avg: 0, min: 0, max: 0, count: 1 }, { avg: 0, min: 0, max: 0, count: 1 }, { avg: 3200, min: 3200, max: 3200, count: 1 },
       null, null, null,

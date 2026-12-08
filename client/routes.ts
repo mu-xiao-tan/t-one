@@ -154,11 +154,6 @@ const appRoutes: AppClientRouteContribution = defineAppRoutes([
         ],
       },
       {
-        name: 'agentDocker', path: '/agents/docker', auth: 'required', authz: agentPage,
-        navigation: { title: 'agentDocker.title', icon: Container },
-        componentLoader: () => import('./pages/agent-docker/index.js'),
-      },
-      {
         name: 'agentOperations', path: '/agents/operations', auth: 'required', authz: agentPage,
         breadcrumb: { title: 'hostAgents.workspace.operations' },
         componentLoader: () => import('./pages/host-agents/operations.js'),
