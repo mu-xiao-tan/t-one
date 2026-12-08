@@ -22,7 +22,9 @@ const help = `用法：t-one-agent <命令>
 
   help                         显示帮助
   version                      显示版本与目标平台
-  login --server <HTTPS 地址>  从交互输入或标准输入读取一次性接入 Token
+  login --server <HTTPS 地址> [--token <一次性接入 Token>]
+                               不传 --token 时，从不回显的交互输入或标准输入读取
+                               命令行参数可能被命令历史、进程查看工具和审计记录
   config show|validate         查看生效配置或验证本机配置
   config set intervalSeconds N 设置本机默认心跳间隔（5–3600 秒）
   service install|uninstall    安装或卸载` + serviceLabel + `服务

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -122,12 +123,41 @@ func (p paths) loadIdentity() (identity, error) {
 	return value, nil
 }
 
+const loginUsage = "用法：t-one-agent login --server <HTTPS 地址> [--token <一次性接入 Token>]"
+
+func enrollmentToken(input string) string {
+	token := strings.TrimSpace(input)
+	// 部分终端会在整段粘贴前后加标记；只移除成对的外层标记。
+	if body, ok := strings.CutPrefix(token, "\x1b[200~"); ok {
+		if body, ok := strings.CutSuffix(body, "\x1b[201~"); ok {
+			token = strings.TrimSpace(body)
+		}
+	}
+	// 对齐看板的一次性邀请格式，不接受已绑定设备的长期凭据。
+	if len(token) != 47 || !strings.HasPrefix(token, "tai_") {
+		return ""
+	}
+	for i := 4; i < len(token); i++ {
+		c := token[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return ""
+		}
+	}
+	return token
+}
+
 func (app application) login(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("login", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	url := flags.String("server", "", "天王看板应用根地址")
+	var token string
+	provided := false
+	flags.Func("token", "一次性设备接入 Token", func(value string) error {
+		token, provided = value, true
+		return nil
+	})
 	if flags.Parse(args) != nil || flags.NArg() != 0 || *url == "" {
-		return errors.New("用法：t-one-agent login --server <HTTPS 地址>")
+		return errors.New(loginUsage)
 	}
 	server, err := client.ServerURL(*url)
 	if err != nil {
@@ -136,28 +166,37 @@ func (app application) login(ctx context.Context, args []string) error {
 	if err := adminRequired(); err != nil {
 		return err
 	}
+	if !provided {
+		if term.IsTerminal(int(app.readInput.Fd())) {
+			fmt.Fprint(app.diagnostics, "请粘贴一次性设备接入 Token 并按回车（不回显）：")
+			input, e := term.ReadPassword(int(app.readInput.Fd()))
+			fmt.Fprintln(app.diagnostics)
+			token, err = string(input), e
+		} else {
+			const maxInput = 258
+			token, err = bufio.NewReader(io.LimitReader(app.readInput, maxInput+1)).ReadString('\n')
+			if errors.Is(err, io.EOF) {
+				err = nil
+			}
+			if len(token) > maxInput {
+				token = ""
+			}
+		}
+	}
+	token = enrollmentToken(token)
+	if err != nil || token == "" {
+		return errors.New("接入 Token 格式无效，请从天王看板的服务器详情复制一次性接入 Token（tai_ 开头）")
+	}
 	gid, err := configureDir(app.paths.settings)
 	if err != nil {
 		return err
 	}
-	var token string
-	if term.IsTerminal(int(app.readInput.Fd())) {
-		fmt.Fprint(app.diagnostics, "设备接入 Token：")
-		input, e := term.ReadPassword(int(app.readInput.Fd()))
-		fmt.Fprintln(app.diagnostics)
-		token, err = string(input), e
-	} else {
-		token, err = bufio.NewReaderSize(io.LimitReader(app.readInput, 258), 1024).ReadString('\n')
-		if errors.Is(err, io.EOF) {
-			err = nil
-		}
-	}
-	token = strings.TrimSpace(token)
-	if err != nil || len(token) < 24 || len(token) > 256 || strings.ContainsAny(token, "\r\n\t ") {
-		return errors.New("未读到有效的一次性接入 Token")
-	}
 	credential, err := app.transport.Enroll(ctx, server, token)
 	if err != nil {
+		var rejection *client.HTTPError
+		if errors.As(err, &rejection) && rejection.Status == http.StatusUnauthorized {
+			return errors.New("看板拒绝接入 Token：可能已过期、已使用或不属于此看板，请重新生成一次性邀请")
+		}
 		return err
 	}
 	if err := writeJSON(app.paths.identity(), identity{server, credential}, gid, 0640); err != nil {
