@@ -59,13 +59,6 @@ export const permissionWorkspaceSelection: PermissionWorkspaceSelection = {
       },
       scopeTitles: { [inventory.servers.collection]: { key: 'inventory.servers.title' } },
     },
-    {
-      type: 'composite',
-      id: 'infraBook.agentDocker',
-      actions: ['update'],
-      actionDescriptions: { update: { key: 'agentDocker.permission.description' } },
-      scopeTitles: { [inventory.servers.collection]: { key: 'agentDocker.permission.scope' } },
-    },
   ],
   pages: {
     ...Object.fromEntries(inventoryKinds.map((kind) => [inventoryRoutes[kind], {
@@ -80,7 +73,6 @@ export const permissionWorkspaceSelection: PermissionWorkspaceSelection = {
     agentHealth: { primary: [inventoryResource('servers')] },
     agentMonitoring: { primary: [inventoryResource('servers')] },
     agentChecks: { primary: [inventoryResource('servers')], related: [hostAgentResourceId] },
-    agentDocker: { primary: [inventoryResource('servers')], related: ['infraBook.agentDocker'] },
     agentOperations: { primary: [inventoryResource('servers')], related: [hostAgentResourceId] },
     hostAgentSettings: { primary: [inventoryResource('servers')], related: [hostAgentResourceId] },
   },

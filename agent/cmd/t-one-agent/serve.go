@@ -73,7 +73,6 @@ func (app application) serve(ctx context.Context, ready func() error) error {
 		workers, stopWorkers := context.WithCancel(ctx)
 		var group sync.WaitGroup
 		group.Go(func() { app.runAgentChecks(workers, id) })
-		group.Go(func() { app.runAgentDocker(workers, id) })
 		defer func() { stopWorkers(); group.Wait() }()
 	}
 	backoff := time.Duration(0)

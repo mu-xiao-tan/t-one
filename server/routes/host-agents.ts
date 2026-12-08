@@ -13,7 +13,6 @@ import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { resolveMonitoringWindow } from '../../shared/monitoring-window.js';
 import { agentDefaultsInput, agentDefaultsResponse, readAgentDefaults } from '../providers/host-agent-defaults.js';
-import { agentDockerToken } from '../providers/agent-docker.js';
 import { HostAgentAccess, hostAgentsToken, type HostAgentAction } from '../providers/host-agent-permissions.js';
 import { agentError, credentialPattern, invalidCredential } from '../providers/host-agent-state.js';
 import InventoryService from '../providers/inventory.js';
@@ -66,8 +65,7 @@ const bearer = createMiddleware<RouteEnv>(async (c, next) => {
   await next();
 });
 
-export const hostAgentAuthentication = [noStore, deviceTimeout, bearer] as const;
-export const hostAgentDevice = [...hostAgentAuthentication, agentReportBody] as const;
+export const hostAgentDevice = [noStore, deviceTimeout, bearer, agentReportBody] as const;
 
 export default defineApiRoutes((app: Application) => {
   const auth = app.container.resolve(authenticationToken);
@@ -358,7 +356,7 @@ export default defineApiRoutes((app: Application) => {
 
   router.get('/hostAgentWorkflows/definitions', ...browser, rootOnly, describeRoute({
     tags, operationId: 'listHostAgentWorkflowDefinitions', summary: 'List the host Agent workflow definitions', responses: { '200': dataResponse(z.array(definitionResponse)), ...apiErrorResponses },
-  }), (c) => c.json({ data: [...service.definitions(), app.container.resolve(agentDockerToken).definition()] }));
+  }), (c) => c.json({ data: service.definitions() }));
   router.get('/hostAgentWorkflows/executions', ...browser, rootOnly, describeRoute({
     tags, operationId: 'listHostAgentWorkflowExecutions', summary: 'List host Agent workflow executions', responses: { '200': listResponse(historyResponse, historyMeta), ...apiErrorResponses },
   }), apiValidator('query', historyQuery), async (c) => {

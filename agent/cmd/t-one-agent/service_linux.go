@@ -110,10 +110,6 @@ func (app application) install(ctx context.Context) error {
 	if err := app.installExecutable(); err != nil {
 		return err
 	}
-	observeDocker, reloadDockerHelper, err := app.installDockerObservation(ctx)
-	if err != nil {
-		return fmt.Errorf("安装 Docker 助手：%w", err)
-	}
 	for _, name := range []string{daemonUnit, updateUnit, timerUnit} {
 		if err := writeUnit(filepath.Join(app.paths.units, name), app.unit(name)); err != nil {
 			return err
@@ -122,18 +118,8 @@ func (app application) install(ctx context.Context) error {
 	if _, err := command(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if observeDocker {
-		if _, err := command(ctx, "systemctl", "enable", "--now", dockerSocketUnit); err != nil {
-			return err
-		}
-	}
 	if _, err := command(ctx, "systemctl", "enable", "--now", daemonUnit, timerUnit); err != nil {
 		return err
-	}
-	if reloadDockerHelper {
-		if _, err := command(ctx, "systemctl", "try-restart", dockerServiceUnit); err != nil {
-			return err
-		}
 	}
 	if _, err := command(ctx, "systemctl", "is-enabled", daemonUnit, timerUnit); err != nil {
 		return err
@@ -377,16 +363,7 @@ WantedBy=timers.target
 }
 
 func (app application) uninstall(ctx context.Context) error {
-	for _, name := range []string{dockerSocketUnit, dockerServiceUnit, timerUnit, updateUnit, daemonUnit} {
-		if name == dockerSocketUnit || name == dockerServiceUnit {
-			owned, err := app.ownsDockerUnit(name)
-			if err != nil {
-				return err
-			}
-			if !owned {
-				continue
-			}
-		}
+	for _, name := range []string{timerUnit, updateUnit, daemonUnit} {
 		file := filepath.Join(app.paths.units, name)
 		data, err := os.ReadFile(file)
 		if errors.Is(err, os.ErrNotExist) {
@@ -399,7 +376,7 @@ func (app application) uninstall(ctx context.Context) error {
 			return errors.New("拒绝卸载非 T-One Agent 管理的服务单元")
 		}
 		args := []string{"stop", name}
-		if name == daemonUnit || name == timerUnit || name == dockerSocketUnit {
+		if name == daemonUnit || name == timerUnit {
 			args = []string{"disable", "--now", name}
 		}
 		if _, err := command(ctx, "systemctl", args...); err != nil {

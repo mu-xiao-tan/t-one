@@ -8,7 +8,6 @@ import { databaseManagerToken, type DatabaseConnection, type DatabaseManager } f
 import type { ScheduleExecutor } from '@nocobase/jobs';
 import { ServiceProvider } from '@nocobase/service-provider';
 import { monitoringFreshMs, monitoringMinute, type MonitoringLive, type MonitoringPolicy } from '../routes/host-agent-monitoring-schemas.js';
-import { compactDockerHistory } from './agent-docker-history.js';
 import { bindingCollection } from './host-agent-lifecycles.js';
 import { compactMonitoring } from './host-agent-monitor-history.js';
 import { monitoringAlertKinds, submitMonitoringAlerts } from './host-agent-monitor-alert-notification.js';
@@ -240,7 +239,8 @@ export default class HostAgentMonitoringAlertsProvider extends ServiceProvider<A
     const authz = container.resolve(authorizationToken);
     const notifications = container.resolve(notificationServiceToken);
     const users = container.resolve(userAdministrationServiceToken);
-    this.executor = container.resolve(jobExecutorServiceToken).getScheduleExecutor('t-one-host-monitoring');
+    // 使用新的调度域，避免复用含已撤销任务的旧持久化排程。
+    this.executor = container.resolve(jobExecutorServiceToken).getScheduleExecutor('t-one-host-agent-monitoring');
     await this.executor.addJob({
       name: 'scan-alerts', options: { every: 15_000 }, payload: {},
       execute: async ({ runAt, signal }) => {
@@ -252,10 +252,6 @@ export default class HostAgentMonitoringAlertsProvider extends ServiceProvider<A
     await this.executor.addJob({
       name: 'compact-history', options: { cron: '* * * * *', tz: 'UTC' }, payload: {},
       execute: ({ runAt }) => compactMonitoring(db, runAt.getTime()),
-    });
-    await this.executor.addJob({
-      name: 'compact-docker-history', options: { every: 60_000 }, payload: {},
-      execute: ({ runAt }) => compactDockerHistory(db, runAt.getTime()),
     });
     await this.executor.setup();
   }
