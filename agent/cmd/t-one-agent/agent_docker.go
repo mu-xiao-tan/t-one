@@ -15,14 +15,16 @@ func (app application) runAgentDocker(ctx context.Context, id identity) {
 	app.syncAgentDocker(ctx, id, local)
 }
 
+type dockerSnapshotOptions struct{ candidateImage, imageCheck bool }
+
 type dockerLocal interface {
-	snapshot(context.Context, bool) client.DockerSnapshot
+	snapshot(context.Context, dockerSnapshotOptions) client.DockerSnapshot
 	update(context.Context, client.DockerJob) *client.DockerResult
 }
 
 func (app application) syncAgentDocker(ctx context.Context, id identity, local dockerLocal) {
 	negotiated := false
-	candidateImage := false
+	var options dockerSnapshotOptions
 	var pending *client.DockerResult
 	for ctx.Err() == nil {
 		delay := 30 * time.Second
@@ -30,7 +32,7 @@ func (app application) syncAgentDocker(ctx context.Context, id identity, local d
 			capabilities, err := app.transport.SyncDocker(ctx, id.Server, id.Credential, nil)
 			if err == nil {
 				negotiated = true
-				candidateImage = capabilities.CandidateImage
+				options = dockerSnapshotOptions{capabilities.CandidateImage, capabilities.ImageCheck}
 			} else {
 				// 旧服务端无此 API；不要触发本机探测，更不影响原有心跳。
 				delay = 5 * time.Minute
@@ -55,7 +57,7 @@ func (app application) syncAgentDocker(ctx context.Context, id identity, local d
 				}
 			}
 			if negotiated && pending == nil {
-				snapshot := local.snapshot(ctx, candidateImage)
+				snapshot := local.snapshot(ctx, options)
 				response, err := app.transport.SyncDocker(ctx, id.Server, id.Credential, &snapshot)
 				var rejected *client.HTTPError
 				switch {
@@ -71,7 +73,7 @@ func (app application) syncAgentDocker(ctx context.Context, id identity, local d
 						delay = 5 * time.Minute
 					case http.StatusBadRequest, http.StatusUnprocessableEntity:
 						// 服务端可能已回退至旧版；先发送空请求重新协商。
-						if candidateImage {
+						if options.candidateImage || options.imageCheck {
 							negotiated = false
 						}
 					}

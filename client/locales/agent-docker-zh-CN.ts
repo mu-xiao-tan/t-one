@@ -3,7 +3,7 @@ import type enUS from './agent-docker-en-US.js';
 
 const zhCN: LocaleResource<typeof enUS> = {
   title: '容器运行',
-  description: '查看所选服务器上报的容器，并为主机明确允许的 Compose 服务管理镜像更新。',
+  description: '查看所选服务器的容器及镜像更新检测结果。只有主机明确授权的 Compose 服务才能换版。',
   permission: { title: '更新', description: '为授权范围内的服务器设置自动更新窗口，或确认已检测到的镜像更新。', scope: '可更新 Docker 的服务器' },
   inventory: '容器清单', refresh: '刷新', noServers: '暂无可查看的已绑定服务器。',
   observedAt: '最近上报：', stale: '设备报告已过期。请等 Agent 重新上报，刷新后再确认更新。',
@@ -23,6 +23,10 @@ const zhCN: LocaleResource<typeof enUS> = {
     disabled: '自动更新已关闭', scheduled: '自动更新：{{start}}–{{end}} · {{timeZone}}',
   },
   candidateImage: '候选镜像引用',
+  imageCheck: {
+    notReported: '尚未上报镜像检测', pending: '等待镜像检测', current: '已是最新', different: '检测到更新', failed: '镜像检测失败',
+    uncomparable: '无法比对镜像', untracked: '未跟踪仓库标签', last: '最近检查：',
+  },
   confirm: { action: '更新', title: '更新 {{name}}？', description: '请确认下列确切镜像摘要。若本机重新验证后仍一致，Agent 将仅重建此服务并检查健康状态；若验证失败，将尝试恢复旧镜像。服务可能短暂中断。', submit: '确认更新' },
   batch: { action: '更新全部候选', title: '更新当前服务器的全部候选？', description: '下列镜像将加入队列，Agent 逐项更新。服务可能短暂中断；入队不代表更新完成，请在 Docker 更新记录查看结果。', queued: '已提交 {{count}} 项更新任务，请在 Docker 更新记录查看结果。' },
   trend: {

@@ -6,19 +6,25 @@ import (
 )
 
 type DockerContainer struct {
-	Target          string  `json:"target"`
-	ContainerID     string  `json:"containerId"`
-	Name            string  `json:"name"`
-	Project         *string `json:"project"`
-	Service         *string `json:"service"`
-	Status          string  `json:"status"`
-	Health          string  `json:"health"`
-	Image           string  `json:"image"`
-	SourceID        string  `json:"sourceId"`
-	InstalledDigest *string `json:"installedDigest"`
-	RemoteDigest    *string `json:"remoteDigest"`
-	CandidateImage  *string `json:"candidateImage,omitempty"`
-	Eligibility     string  `json:"eligibility"`
+	Target          string            `json:"target"`
+	ContainerID     string            `json:"containerId"`
+	Name            string            `json:"name"`
+	Project         *string           `json:"project"`
+	Service         *string           `json:"service"`
+	Status          string            `json:"status"`
+	Health          string            `json:"health"`
+	Image           string            `json:"image"`
+	SourceID        string            `json:"sourceId"`
+	InstalledDigest *string           `json:"installedDigest"`
+	RemoteDigest    *string           `json:"remoteDigest"`
+	CandidateImage  *string           `json:"candidateImage,omitempty"`
+	ImageCheck      *DockerImageCheck `json:"imageCheck,omitempty"`
+	Eligibility     string            `json:"eligibility"`
+}
+
+type DockerImageCheck struct {
+	Status    string     `json:"status"`
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
 }
 
 type DockerSnapshot struct {
@@ -45,6 +51,7 @@ type DockerResult struct {
 type DockerSyncResponse struct {
 	Job            *DockerJob `json:"job"`
 	CandidateImage bool       `json:"candidateImage"`
+	ImageCheck     bool       `json:"imageCheck"`
 }
 
 func (t *Transport) SyncDocker(ctx context.Context, server, credential string, snapshot *DockerSnapshot) (DockerSyncResponse, error) {

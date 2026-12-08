@@ -45,7 +45,7 @@ Linux 首批只读采集为服务器详情的 CPU、内存和根文件系统快�
 
 [Agent 集中管理与分级监控（P13 / A31–A34）](host-agent-delivery.md#agent-集中管理与分级监控p13)：统一下发升级及默认心跳，整合运行监控入口，内建和独立检测各自配置多级历史，监控以趋势为主。
 
-[Docker 项目监控与更新批次（P14 / A35–A37）](host-agent-delivery.md#docker-项目监控与更新批次p14)：沿用主机监控趋势，定时检测已配置镜像，单项或按服务器确认并排队更新；不扩大 Docker 换版权限。
+[Docker 项目监控与更新批次（P14 / A35–A37）](host-agent-delivery.md#docker-项目监控与更新批次p14)：沿用主机监控趋势，定时检查已发现容器的镜像；单项或按服务器确认并排队更新，换版仍只允许本机授权的服务。
 
 [系统级 Docker 受控更新（P15 / A38–A40）](host-agent-delivery.md#系统级-docker-受控更新p15)：标准 Linux Agent 安装支持显式授权的系统级 Compose 服务；复用容器运行页、候选确认、逐项执行和回退，不开启默认授权。
 

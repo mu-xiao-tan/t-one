@@ -90,6 +90,18 @@ it('renders inventory and a digest difference for read-only users without contro
   expect(screen.queryByRole('button', { name: 'Update window' })).not.toBeInTheDocument();
 });
 
+it('shows a detected update and its check time without offering a swap for an unmanaged container', async () => {
+  await renderDocker({ availability: 'available', observedAt, canUpdate: true, stale: false, truncated: false, containers: [
+    { ...row, eligibility: 'unmanaged', imageCheck: { status: 'different', checkedAt: observedAt } },
+  ] });
+  expect(await screen.findByText('Update detected')).toBeVisible();
+  expect(screen.getByText('Last checked:')).toBeVisible();
+  expect(screen.getByText(digest)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Update', exact: true })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Update window' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Update all candidates' })).not.toBeInTheDocument();
+});
+
 it('never sends a manual job before the operator confirms the exact digest', async () => {
   const user = userEvent.setup();
   const { submitted } = await renderDocker({ availability: 'available', observedAt, containers: [row], canUpdate: true, stale: false, truncated: false });

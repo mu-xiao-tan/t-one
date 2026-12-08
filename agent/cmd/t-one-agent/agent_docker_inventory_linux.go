@@ -38,11 +38,13 @@ const dockerRegistryInterval = 15 * time.Minute
 type dockerCandidate struct{ Digest, ImageID, Reference string }
 
 type dockerRegistryKey struct{ imageID, os, architecture, targetImage string }
+type dockerObservedRef struct{ ref, arch string }
 
 type dockerRegistryCheck struct {
 	key       dockerRegistryKey
 	next      time.Time
 	checking  bool
+	checkedAt time.Time
 	candidate *dockerCandidate
 }
 
@@ -152,7 +154,7 @@ func dockerCandidateInstalled(candidate dockerCandidate, image dockerImageState,
 }
 
 func (h *dockerHelper) remoteCandidate(ctx context.Context, image, arch string) (dockerCandidate, error) {
-	if h.cfg.Mode == dockerSystemMode {
+	if h.cfg.Mode == dockerSystemMode || h.observeOnly {
 		return dockerEngineCandidate(ctx, h.cfg.Socket, taggedImage(image), arch)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
@@ -199,34 +201,149 @@ func (h *dockerHelper) remoteCandidate(ctx context.Context, image, arch string) 
 	return dockerCandidate{Digest: digest, ImageID: descriptor.Config.Digest, Reference: ref}, nil
 }
 
-func (h *dockerHelper) scheduledCandidate(index int, image dockerImageState, targetImage string) *dockerCandidate {
+func (h *dockerHelper) scheduledCandidate(index int, image dockerImageState, targetImage string) (dockerCandidate, time.Time) {
 	key := dockerRegistryKey{image.ID, image.OS, image.Architecture, targetImage}
 	h.registryMu.Lock()
 	defer h.registryMu.Unlock()
 	check := &h.registry[index]
-	if h.registryCtx.Err() != nil {
-		return nil
-	}
 	now := time.Now()
-	if check.checking || now.Before(check.next) {
-		if check.key == key {
-			return check.candidate
-		}
-		return nil
+	if !check.checking && !now.Before(check.next) && h.registryCtx.Err() == nil {
+		// 镜像变化不能借用旧结果，也不能跳过本机配置项的检查间隔。
+		*check = dockerRegistryCheck{key: key}
+		h.startRegistryCheck(check, now, func(ctx context.Context) (dockerCandidate, error) {
+			return h.remoteCandidate(ctx, key.targetImage, key.architecture)
+		})
 	}
-	// 每个本机配置项只保留一次检查；镜像变化不能借用旧结果，也不能跳过间隔。
-	*check = dockerRegistryCheck{key: key, checking: true, next: now.Add(dockerRegistryInterval)}
+	if check.key != key {
+		return dockerCandidate{}, time.Time{}
+	}
+	return registryResult(check)
+}
+
+// 调用者持有 registryMu；仓库超时不阻塞容器状态快照。
+func (h *dockerHelper) startRegistryCheck(check *dockerRegistryCheck, now time.Time, lookup func(context.Context) (dockerCandidate, error)) {
+	check.checking, check.next = true, now.Add(dockerRegistryInterval)
 	go func() {
-		// 仓库超时不阻塞容器状态快照；助手退出时取消尚未完成的检查。
-		candidate, err := h.remoteCandidate(h.registryCtx, key.targetImage, key.architecture)
+		candidate, err := lookup(h.registryCtx)
 		h.registryMu.Lock()
 		defer h.registryMu.Unlock()
 		if err == nil {
 			check.candidate = &candidate
+		} else {
+			check.candidate = nil
 		}
+		check.checkedAt = time.Now().UTC()
 		check.checking = false
 	}()
-	return nil
+}
+
+func registryResult(check *dockerRegistryCheck) (dockerCandidate, time.Time) {
+	if check.candidate != nil {
+		return *check.candidate, check.checkedAt
+	}
+	return dockerCandidate{}, check.checkedAt
+}
+
+func observedDockerRef(ref string) string {
+	if strings.Contains(ref, "@") || dockerHex.MatchString(ref) || dockerDigest.MatchString(ref) {
+		return ""
+	}
+	if strings.LastIndexByte(ref, ':') <= strings.LastIndexByte(ref, '/') {
+		ref += ":latest"
+	}
+	if !dockerTagged.MatchString(ref) {
+		return ""
+	}
+	return taggedImage(ref)
+}
+
+func (h *dockerHelper) inspectObservedRegistry(key dockerObservedRef) (dockerCandidate, time.Time) {
+	h.registryMu.Lock()
+	defer h.registryMu.Unlock()
+	if h.observed == nil {
+		h.observed = make(map[dockerObservedRef]*dockerRegistryCheck, dockerMaxRows)
+	}
+	check := h.observed[key]
+	if check == nil {
+		// 保留仍在执行的旧检查，避免容器快速变动时无限增加后台请求。
+		if len(h.observed) >= 2*dockerMaxRows {
+			return dockerCandidate{}, time.Time{}
+		}
+		check = &dockerRegistryCheck{}
+		h.observed[key] = check
+	}
+	now := time.Now()
+	if !check.checking && !now.Before(check.next) && h.registryCtx.Err() == nil {
+		h.startRegistryCheck(check, now, func(ctx context.Context) (dockerCandidate, error) {
+			if h.cfg.Mode == "rootless" {
+				return h.remoteCandidate(ctx, key.ref, key.arch)
+			}
+			return dockerEngineCandidate(ctx, h.cfg.Socket, key.ref, key.arch)
+		})
+	}
+	return registryResult(check)
+}
+
+func (h *dockerHelper) pruneObservedRegistry(seen map[dockerObservedRef]bool) {
+	h.registryMu.Lock()
+	defer h.registryMu.Unlock()
+	for key, check := range h.observed {
+		if !seen[key] && !check.checking {
+			delete(h.observed, key)
+		}
+	}
+}
+
+func applyDockerImageCheck(row *client.DockerContainer, image dockerImageState, ref string, candidate dockerCandidate, checkedAt time.Time, options dockerSnapshotOptions) {
+	repository := imageRepository(ref)
+	installed := installedDockerDigest(image, repository, candidate.Digest)
+	if installed != "" {
+		row.InstalledDigest = &installed
+	}
+	if candidate.Digest != "" {
+		row.RemoteDigest = &candidate.Digest
+		if options.candidateImage {
+			row.CandidateImage = &candidate.Reference
+		}
+	}
+	if !options.imageCheck {
+		return
+	}
+	check := client.DockerImageCheck{Status: "pending"}
+	if !checkedAt.IsZero() {
+		check.CheckedAt = &checkedAt
+		switch {
+		case candidate.Digest == "":
+			check.Status = "failed"
+		case dockerCandidateInstalled(candidate, image, repository):
+			check.Status = "current"
+		case candidate.ImageID == "" && installed == "":
+			check.Status = "uncomparable"
+		default:
+			check.Status = "different"
+		}
+	}
+	row.ImageCheck = &check
+}
+
+func (h *dockerHelper) observeImage(ctx context.Context, row *client.DockerContainer, options dockerSnapshotOptions, seen map[dockerObservedRef]bool) {
+	image, err := h.inspectImage(ctx, row.SourceID)
+	if err != nil || image.ID != row.SourceID || image.OS != "linux" || image.Architecture != runtime.GOARCH {
+		row.ImageCheck = &client.DockerImageCheck{Status: "uncomparable"}
+		return
+	}
+	ref := observedDockerRef(row.Image)
+	if ref == "" {
+		if installed := installedDockerDigest(image, imageRepository(row.Image), ""); installed != "" {
+			row.InstalledDigest = &installed
+		}
+		row.ImageCheck = &client.DockerImageCheck{Status: "untracked"}
+		return
+	}
+	key := dockerObservedRef{ref, image.Architecture}
+	seen[key] = true
+	candidate, checkedAt := h.inspectObservedRegistry(key)
+	applyDockerImageCheck(row, image, ref, candidate, checkedAt, options)
 }
 
 func (h *dockerHelper) serviceIDs(ctx context.Context, target dockerTargetConfig) ([]string, error) {
@@ -235,7 +352,7 @@ func (h *dockerHelper) serviceIDs(ctx context.Context, target dockerTargetConfig
 	return strings.Fields(string(data)), err
 }
 
-func (h *dockerHelper) snapshot(ctx context.Context, candidateImage bool) client.DockerSnapshot {
+func (h *dockerHelper) snapshot(ctx context.Context, options dockerSnapshotOptions) client.DockerSnapshot {
 	result := client.DockerSnapshot{Availability: "unavailable", Containers: make([]client.DockerContainer, 0, dockerMaxRows)}
 	if _, err := h.runner.run(ctx, "", "", "version", "--format", "{{.Server.Version}}"); err != nil {
 		return result
@@ -302,25 +419,41 @@ func (h *dockerHelper) snapshot(ctx context.Context, candidateImage bool) client
 		result.Containers = append(result.Containers, row)
 	}
 	// 先完成状态盘点；慢速 Compose 校验不得挤掉后续容器的监控数据。
-	for i := range result.Containers {
-		if ctx.Err() != nil {
-			break
+	var seen map[dockerObservedRef]bool
+	if options.imageCheck {
+		seen = make(map[dockerObservedRef]bool, len(result.Containers))
+	}
+	// 普通观察先于可能较慢的 Compose 校验，避免后者挤掉镜像检查。
+	if options.imageCheck {
+		for i := range result.Containers {
+			row := &result.Containers[i]
+			if _, managed := configured[row.ContainerID]; !managed {
+				h.observeImage(ctx, row, options, seen)
+			}
 		}
+	}
+	for i := range result.Containers {
 		row := &result.Containers[i]
 		if index, ok := configured[row.ContainerID]; ok {
 			target := h.cfg.Targets[index]
 			state := states[i]
-			if state.Project == target.Project && state.Service == target.Service {
+			if ctx.Err() == nil && state.Project == target.Project && state.Service == target.Service {
 				probe, stop := context.WithTimeout(ctx, 5*time.Second)
-				h.enrich(probe, row, state, index, candidateImage)
+				h.enrich(probe, row, state, index, options)
 				stop()
 			}
+			if options.imageCheck && row.ImageCheck == nil {
+				h.observeImage(ctx, row, options, seen)
+			}
 		}
+	}
+	if options.imageCheck {
+		h.pruneObservedRegistry(seen)
 	}
 	return result
 }
 
-func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, state dockerContainerState, index int, candidateImage bool) {
+func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, state dockerContainerState, index int, options dockerSnapshotOptions) {
 	target := h.cfg.Targets[index]
 	image, err := h.inspectImage(ctx, row.SourceID)
 	if ctx.Err() != nil && target.AllowUpdate && h.allowsUpdates() {
@@ -336,19 +469,8 @@ func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, 
 		row.Eligibility = "unsupportedService"
 		return
 	}
-	candidate := h.scheduledCandidate(index, image, target.Image)
-	preferred := ""
-	if candidate != nil {
-		preferred = candidate.Digest
-		row.RemoteDigest = &candidate.Digest
-		if candidateImage {
-			row.CandidateImage = &candidate.Reference
-		}
-	}
-	installed := installedDockerDigest(image, repository, preferred)
-	if installed != "" {
-		row.InstalledDigest = &installed
-	}
+	candidate, checkedAt := h.scheduledCandidate(index, image, target.Image)
+	applyDockerImageCheck(row, image, target.Image, candidate, checkedAt, options)
 	switch {
 	case !target.AllowUpdate || !h.allowsUpdates():
 		row.Eligibility = "unmanaged"
@@ -358,7 +480,7 @@ func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, 
 		row.Eligibility = "noHealthcheck"
 	case row.Health != "healthy":
 		row.Eligibility = "unhealthy"
-	case candidate == nil:
+	case candidate.Digest == "":
 		row.Eligibility = "digestUnavailable"
 	case !h.validCompose(ctx, target, state):
 		if ctx.Err() != nil {
@@ -367,9 +489,9 @@ func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, 
 		} else {
 			row.Eligibility = "unsupportedService"
 		}
-	case installed == "" && !dockerCandidateInstalled(*candidate, image, repository):
+	case row.InstalledDigest == nil && !dockerCandidateInstalled(candidate, image, repository):
 		row.Eligibility = "unsupportedService"
-	case dockerCandidateInstalled(*candidate, image, repository):
+	case dockerCandidateInstalled(candidate, image, repository):
 		row.Eligibility = "upToDate"
 	default:
 		row.Eligibility = "eligible"
