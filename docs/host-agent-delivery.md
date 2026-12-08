@@ -351,6 +351,10 @@ GitHub 的 `agent-release` 环境配置 `AGENT_SIGNING_KEY_PEM`（秘密）和 `
 
 系统级 Docker 继续使用标准 `/var/run/docker.sock`，无需迁移到 Rootless。管理员在 `/etc/t-one-agent-docker/config.json` 配置 `mode: "rootfulManaged"`、`socket: "/var/run/docker.sock"`，在 `targets` 逐项填写上面示例的项目、服务、单个 Compose 文件、镜像标签及 `allowUpdate: true`；用标准 `sudo /opt/t-one-agent/current/t-one-agent service install` 应用配置，保留设备绑定。主 Agent 不加入 Docker 组，只有安装器管理的独立助手访问 Engine。不要把该配置给仅观察的主机。
 
+系统级助手通过本机 Docker Engine 查询仓库清单，沿用 Engine 已配置的出网和仓库镜像，不要求 Buildx 直连。检测不拉取镜像；执行前重新查询同一标签，要求摘要仍匹配。若仓库返回多平台索引，则确认索引摘要并要求当前 Linux 平台唯一匹配；拉取时显式指定该平台，且仅在本机镜像关联了同仓库同摘要之后才允许切换。Rootless 的原检测方式不变。
+
+复验：Server.MuTan 上 Buildx 直连 Docker Hub 20 秒超时，但同一标签经本机 Engine 返回 `linux/amd64` 摘要。隔离 Debian 13 的系统级 Docker 用 Engine 方式检出候选、通过看板换版；再提交不健康镜像，回退到已验证的旧摘要且原挂载数据不变。
+
 目标仍须是现有的单实例健康 Compose 服务，运行配置须匹配、旧镜像须有可验证回退摘要。系统级模式不接受外部 Compose 文件、`extends`、`env_file`、`label_file`、文件型 secret/config 和 YAML 别名。Agent 不覆盖原 Compose 文件、不重建其他服务；自动更新默认关闭。待任务结算后移除本机配置并重新执行标准安装，可恢复仅观察。
 
 ### P15 隔离验收记录

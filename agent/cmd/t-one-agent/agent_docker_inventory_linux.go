@@ -143,7 +143,18 @@ func installedDockerDigest(image dockerImageState, repository, preferred string)
 	return result
 }
 
+func dockerCandidateInstalled(candidate dockerCandidate, image dockerImageState, repository string) bool {
+	if candidate.ImageID != "" {
+		return candidate.ImageID == image.ID
+	}
+	// Engine 返回清单摘要而非配置 ID。只比较同仓库的已安装摘要。
+	return installedDockerDigest(image, repository, candidate.Digest) == candidate.Digest
+}
+
 func (h *dockerHelper) remoteCandidate(ctx context.Context, image, arch string) (dockerCandidate, error) {
+	if h.cfg.Mode == dockerSystemMode {
+		return dockerEngineCandidate(ctx, h.cfg.Socket, taggedImage(image), arch)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	ref := taggedImage(image)
@@ -356,9 +367,9 @@ func (h *dockerHelper) enrich(ctx context.Context, row *client.DockerContainer, 
 		} else {
 			row.Eligibility = "unsupportedService"
 		}
-	case installed == "" && candidate.ImageID != row.SourceID:
+	case installed == "" && !dockerCandidateInstalled(*candidate, image, repository):
 		row.Eligibility = "unsupportedService"
-	case candidate.ImageID == row.SourceID:
+	case dockerCandidateInstalled(*candidate, image, repository):
 		row.Eligibility = "upToDate"
 	default:
 		row.Eligibility = "eligible"
