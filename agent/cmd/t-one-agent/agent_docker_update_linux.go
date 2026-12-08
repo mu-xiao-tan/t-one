@@ -111,10 +111,10 @@ func (h *dockerHelper) execute(job client.DockerJob) (client.DockerResult, error
 		return finish("failed", "preconditionChanged")
 	}
 	candidate, err := h.remoteCandidate(ctx, target.Image, oldImage.Architecture)
-	if err != nil || candidate.Digest != job.Digest || candidate.ImageID == job.SourceID {
+	repository := imageRepository(target.Image)
+	if err != nil || candidate.Digest != job.Digest || dockerCandidateInstalled(candidate, oldImage, repository) {
 		return finish("failed", "preconditionChanged")
 	}
-	repository := imageRepository(target.Image)
 	newRef := repository + "@" + candidate.Digest
 	if _, err := h.runner.run(ctx, "", "", "image", "pull", "--quiet", "--platform", "linux/"+oldImage.Architecture, newRef); err != nil {
 		if ctx.Err() != nil {
@@ -123,7 +123,7 @@ func (h *dockerHelper) execute(job client.DockerJob) (client.DockerResult, error
 		return finish("failed", "pullFailed")
 	}
 	image, err := h.inspectImage(ctx, newRef)
-	if err != nil || image.ID != candidate.ImageID || image.OS != oldImage.OS || image.Architecture != oldImage.Architecture {
+	if err != nil || !dockerCandidateInstalled(candidate, image, repository) || image.ID == job.SourceID || image.OS != oldImage.OS || image.Architecture != oldImage.Architecture {
 		if ctx.Err() != nil {
 			return finish("expired", "expired")
 		}
@@ -149,12 +149,12 @@ func (h *dockerHelper) execute(job client.DockerJob) (client.DockerResult, error
 	if ctx.Err() != nil || time.Until(job.Deadline) < time.Second {
 		return finish("expired", "expired")
 	}
-	j.Active = &dockerSwitch{Job: job, Config: cfg, OldRef: oldRef, NewImageID: candidate.ImageID}
+	j.Active = &dockerSwitch{Job: job, Config: cfg, OldRef: oldRef, NewImageID: image.ID}
 	if err := h.storeJournal(j); err != nil {
 		return client.DockerResult{}, err
 	}
 	if time.Now().Before(job.Deadline) {
-		if changed := h.recreate(target, newRef, candidate.ImageID, job.ContainerID, cfg, job.Deadline); changed {
+		if changed := h.recreate(target, newRef, image.ID, job.ContainerID, cfg, job.Deadline); changed {
 			return finish("succeeded", "")
 		}
 	} else {
