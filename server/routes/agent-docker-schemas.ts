@@ -17,6 +17,10 @@ export const dockerContainer = z.strictObject({
   image: imageReference.max(255),
   candidateImage: imageReference.max(327).optional(),
   sourceId: digest, installedDigest: digest.nullable(), remoteDigest: digest.nullable(), eligibility,
+  imageCheck: z.strictObject({
+    status: z.enum(['pending', 'current', 'different', 'failed', 'uncomparable', 'untracked']),
+    checkedAt: z.iso.datetime().optional(),
+  }).optional(),
 });
 export const dockerSnapshot = z.strictObject({
   availability, containers: z.array(dockerContainer).max(maxDockerTargets), truncated: z.boolean(),
@@ -42,7 +46,7 @@ export const confirmUpdatesInput = z.strictObject({
 export const confirmUpdatesResponse = z.object({ ids: z.array(z.uuid()).min(1).max(maxDockerTargets) });
 export const dockerSyncInput = z.strictObject({ snapshot: dockerSnapshot.optional() });
 export const dockerClaim = candidate.extend({ id: z.uuid(), target: hexId, deadline: z.iso.datetime() });
-export const dockerSyncResponse = z.object({ job: dockerClaim.nullable(), candidateImage: z.literal(true).optional() });
+export const dockerSyncResponse = z.object({ job: dockerClaim.nullable(), candidateImage: z.literal(true).optional(), imageCheck: z.literal(true).optional() });
 export const dockerJobStatus = z.enum(['waiting', 'updating', 'succeeded', 'rolledBack', 'failed', 'expired']);
 export const dockerJobReason = z.enum(['preconditionChanged', 'pullFailed', 'recreateFailed', 'healthFailed', 'rollbackFailed', 'expired']);
 export const dockerResultInput = z.discriminatedUnion('status', [

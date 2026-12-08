@@ -2,6 +2,7 @@ import { useTranslation } from '@nocobase/i18n/client';
 import { StatusBadge } from '#components/status-badge';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '#components/ui/card';
 import type { DockerInventoryView } from '../../../server/routes/agent-docker-schemas.js';
+import { AgentStamp } from '../host-agents/status.js';
 import { DockerConfirmDialog, DockerPolicyDialog } from './mutations.js';
 
 export type DockerObservedRow = DockerInventoryView['containers'][number];
@@ -12,6 +13,7 @@ export function DockerContainerCard({ row, path, canUpdate, stale }: {
   const { t } = useTranslation();
   const policyEditable = row.window !== null || (!stale && (row.eligibility === 'eligible' || row.eligibility === 'upToDate'));
   const manual = !stale && row.eligibility === 'eligible' && row.remoteDigest !== null;
+  const check = row.imageCheck;
   return (
     <li className='min-w-0'>
       <Card className='h-full min-w-0'>
@@ -30,6 +32,12 @@ export function DockerContainerCard({ row, path, canUpdate, stale }: {
             {row.candidateImage ? <DockerDatum label={t('agentDocker.candidateImage')} value={row.candidateImage} /> : null}
             <DockerDatum label={t('agentDocker.remoteDigest')} value={row.remoteDigest ?? t('inventory.emptyValue')} />
           </dl>
+          <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-sm'>
+            <StatusBadge size='sm' tone={check?.status === 'current' ? 'success' : check?.status === 'different' || check?.status === 'failed' ? 'warning' : 'neutral'}>
+              {t(`agentDocker.imageCheck.${check?.status ?? 'notReported'}`)}
+            </StatusBadge>
+            {check?.checkedAt ? <span className='text-muted-foreground'>{t('agentDocker.imageCheck.last')} <AgentStamp value={check.checkedAt} /></span> : null}
+          </div>
           <p className='text-sm text-muted-foreground'>{t(`agentDocker.eligibility.${row.eligibility}`)}</p>
           <p className='text-sm text-muted-foreground'>
             {row.window ? t('agentDocker.policy.scheduled', row.window) : t('agentDocker.policy.disabled')}

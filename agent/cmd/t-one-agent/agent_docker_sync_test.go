@@ -15,18 +15,21 @@ import (
 )
 
 type dockerSyncFixture struct {
-	candidateOptIns []bool
-	job             client.DockerJob
-	wantJob         bool
-	stop            context.CancelFunc
+	optIns  []dockerSnapshotOptions
+	job     client.DockerJob
+	wantJob bool
+	stop    context.CancelFunc
 }
 
-func (d *dockerSyncFixture) snapshot(_ context.Context, candidateImage bool) client.DockerSnapshot {
-	d.candidateOptIns = append(d.candidateOptIns, candidateImage)
+func (d *dockerSyncFixture) snapshot(_ context.Context, options dockerSnapshotOptions) client.DockerSnapshot {
+	d.optIns = append(d.optIns, options)
 	row := client.DockerContainer{Image: "nginx:stable", Eligibility: "unmanaged"}
-	if candidateImage {
+	if options.candidateImage {
 		ref := "docker.io/library/nginx:stable"
 		row.CandidateImage = &ref
+	}
+	if options.imageCheck {
+		row.ImageCheck = &client.DockerImageCheck{Status: "pending"}
 	}
 	return client.DockerSnapshot{Availability: "available", Containers: []client.DockerContainer{row}}
 }
@@ -41,13 +44,13 @@ func TestDockerSyncOnlySendsCandidateWithExplicitServerCapability(t *testing.T) 
 	for _, tt := range []struct {
 		name   string
 		probe  string
-		optIn  bool
+		optIn  dockerSnapshotOptions
 		status int
 	}{
-		{"旧看板无 Docker API", "", false, http.StatusNotFound},
-		{"旧看板严格校验原字段", `{"data":{"job":null}}`, false, http.StatusOK},
-		{"新版看板接受候选引用", `{"data":{"job":null,"candidateImage":true}}`, true, http.StatusOK},
-		{"明确禁用仍使用原字段", `{"data":{"job":null,"candidateImage":false}}`, false, http.StatusOK},
+		{"旧看板无 Docker API", "", dockerSnapshotOptions{}, http.StatusNotFound},
+		{"旧看板严格校验原字段", `{"data":{"job":null}}`, dockerSnapshotOptions{}, http.StatusOK},
+		{"新版看板接受候选引用", `{"data":{"job":null,"candidateImage":true}}`, dockerSnapshotOptions{candidateImage: true}, http.StatusOK},
+		{"新版看板接受独立检查结果", `{"data":{"job":null,"candidateImage":true,"imageCheck":true}}`, dockerSnapshotOptions{true, true}, http.StatusOK},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
@@ -71,8 +74,8 @@ func TestDockerSyncOnlySendsCandidateWithExplicitServerCapability(t *testing.T) 
 					fmt.Fprint(w, tt.probe)
 					return
 				}
-				if err != nil || strings.Contains(string(body), `"candidateImage"`) != tt.optIn {
-					t.Errorf("候选字段没有遵守看板协商：%s (%v)", body, err)
+				if err != nil || strings.Contains(string(body), `"candidateImage"`) != tt.optIn.candidateImage || strings.Contains(string(body), `"imageCheck"`) != tt.optIn.imageCheck {
+					t.Errorf("快照没有遵守看板协商：%s (%v)", body, err)
 				}
 				var request struct {
 					Snapshot client.DockerSnapshot `json:"snapshot"`
@@ -87,10 +90,10 @@ func TestDockerSyncOnlySendsCandidateWithExplicitServerCapability(t *testing.T) 
 			app := application{transport: &client.Transport{Client: server.Client()}}
 			app.syncAgentDocker(ctx, identity{Server: server.URL + "/main", Credential: credential}, &local)
 			if tt.status == http.StatusNotFound {
-				if len(local.candidateOptIns) != 0 || local.wantJob {
+				if len(local.optIns) != 0 || local.wantJob {
 					t.Fatalf("无 Docker API 的看板不应触发本机助手：%+v", local)
 				}
-			} else if len(local.candidateOptIns) != 1 || local.candidateOptIns[0] != tt.optIn || !local.wantJob || local.job.ID != jobID {
+			} else if len(local.optIns) != 1 || local.optIns[0] != tt.optIn || !local.wantJob || local.job.ID != jobID {
 				t.Fatalf("应协商快照格式并领取原有类型任务，实际 %+v", local)
 			}
 		})

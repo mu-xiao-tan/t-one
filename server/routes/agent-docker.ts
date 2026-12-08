@@ -86,7 +86,7 @@ export default defineApiRoutes((app: Application) => {
 
   router.post('/hostAgents/v1/dockerSync', ...hostAgentAuthentication, limitDockerBody(24_576), describeRoute({
     tags, operationId: 'syncAgentDocker', summary: 'Report Docker inventory and obtain at most one authorized update',
-    description: 'Bearer device credential only. An empty request negotiates candidateImage support without changing state.', security: [],
+    description: 'Bearer device credential only. An empty request negotiates support for candidateImage and imageCheck without changing state.', security: [],
     responses: { '200': dataResponse(dockerSyncResponse), ...apiErrorResponses },
   }), apiValidator('json', dockerSyncInput), async (c) => {
     const { snapshot } = c.req.valid('json');

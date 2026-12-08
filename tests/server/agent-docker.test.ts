@@ -68,7 +68,7 @@ test('requires active device credentials and separate scoped rights; Windows can
   const windows = await bind(root, request, 'Windows Docker unsupported', 'windows');
   expect((await request('/hostAgents/v1/dockerSync', agent({ snapshot }))).status).toBe(401);
   expect(await requestData(await request('/hostAgents/v1/dockerSync', agent({}, host.credential)), data(dockerSyncResponse)))
-    .toEqual({ job: null, candidateImage: true });
+    .toEqual({ job: null, candidateImage: true, imageCheck: true });
   expect((await request(host.path)).status).toBe(401);
   expect((await request(`${host.path}/confirmUpdates`, browser({ targets: [candidate] }))).status).toBe(401);
   expect(await requestData(await request('/hostAgents/v1/dockerSync', agent({ snapshot }, windows.credential)), data(dockerSyncResponse))).toEqual({ job: null });
@@ -114,6 +114,20 @@ test('requires active device credentials and separate scoped rights; Windows can
   expect(rejectedReplay.status).toBe(403);
   const history = await requestData(await root.fetch(`${host.path}/executions`), updateHistory);
   expect(history.map(({ id, status }) => ({ id, status }))).toEqual([{ id: ids[0], status: 'waiting' }]);
+});
+
+test('exposes a read-only image check but refuses to queue its digest even for root', async ({ request, testApp }) => {
+  const root = await signIn(testApp, DEFAULT_ADMIN_CREDENTIALS);
+  const host = await bind(root, request, 'Read-only Docker image check');
+  const imageCheck = { status: 'different', checkedAt: new Date().toISOString() };
+  const report = { ...snapshot, containers: [{ ...snapshot.containers[0], eligibility: 'unmanaged', imageCheck }] };
+  expect(await requestData(await request('/hostAgents/v1/dockerSync', agent({ snapshot: report }, host.credential)), data(dockerSyncResponse)))
+    .toEqual({ job: null });
+  expect(await requestData(await root.fetch(host.path), data(dockerView)))
+    .toMatchObject({ canUpdate: true, containers: [{ target, imageCheck, remoteDigest: digest, eligibility: 'unmanaged' }] });
+  expect((await root.fetch(`${host.path}/${target}/confirmUpdate`, browser({ containerId, sourceId, digest }))).status).toBe(409);
+  expect((await root.fetch(`${host.path}/confirmUpdates`, browser({ targets: [candidate] }))).status).toBe(409);
+  expect(await requestData(await root.fetch(`${host.path}/executions`), updateHistory)).toEqual([]);
 });
 
 test('queues only the exact confirmed candidate; wrong binding and contradictory terminal replays cannot alter history', async ({ request, testApp }) => {

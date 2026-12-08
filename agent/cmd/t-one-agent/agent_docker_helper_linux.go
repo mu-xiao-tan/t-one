@@ -168,6 +168,7 @@ type dockerHelper struct {
 	registryCtx context.Context
 	registryMu  sync.Mutex
 	registry    [dockerMaxRows]dockerRegistryCheck
+	observed    map[dockerObservedRef]*dockerRegistryCheck
 }
 
 func (h *dockerHelper) allowsUpdates() bool {
@@ -272,7 +273,8 @@ func (h *dockerHelper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/snapshot":
 		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
 		defer cancel()
-		_ = json.NewEncoder(w).Encode(h.snapshot(ctx, r.Header.Get(dockerCandidateHeader) == "true"))
+		options := dockerSnapshotOptions{r.Header.Get(dockerCandidateHeader) == "true", r.Header.Get(dockerImageCheckHeader) == "true"}
+		_ = json.NewEncoder(w).Encode(h.snapshot(ctx, options))
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/update" && h.allowsUpdates():
 		var job client.DockerJob
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))

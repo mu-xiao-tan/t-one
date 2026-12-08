@@ -1,6 +1,6 @@
 export default {
   title: 'Container runtime',
-  description: 'View containers reported by the selected host and manage updates for locally approved Compose services.',
+  description: 'View containers and image update checks for the selected host. Only locally approved Compose services can be updated.',
   permission: { title: 'Update', description: 'Set automatic-update windows or confirm a detected image update for allowed servers.', scope: 'Servers eligible for Docker updates' },
   inventory: 'Container inventory', refresh: 'Refresh', noServers: 'No bound servers are available.',
   observedAt: 'Last report:', stale: 'The device report is stale. Refresh after the Agent reports again before confirming an update.',
@@ -22,6 +22,10 @@ export default {
     disabled: 'Automatic updates off', scheduled: 'Automatic updates: {{start}}–{{end}} · {{timeZone}}',
   },
   candidateImage: 'Candidate image reference',
+  imageCheck: {
+    notReported: 'No image check reported', pending: 'Waiting for image check', current: 'Up to date', different: 'Update detected', failed: 'Image check failed',
+    uncomparable: 'Cannot compare images', untracked: 'No registry tag tracked', last: 'Last checked:',
+  },
   confirm: { action: 'Update', title: 'Update {{name}}?', description: 'Confirm this exact digest. If it still matches the locally verified candidate, the Agent will recreate this one service, verify its health, and try to restore the previous image if verification fails. The service may be briefly unavailable.', submit: 'Confirm update' },
   batch: { action: 'Update all candidates', title: 'Update all candidates on this server?', description: 'The Agent will process these images one at a time. Services may be briefly unavailable. Queued jobs are not completed updates; check Docker update history for outcomes.', queued: '{{count}} updates submitted. Check Docker update history for outcomes.' },
   trend: {

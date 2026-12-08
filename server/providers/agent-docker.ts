@@ -182,7 +182,7 @@ export class AgentDocker {
   }
 
   async sync(tx: DatabaseConnection, device: Device, snapshot: DockerSnapshot | undefined) {
-    if (!snapshot) return { job: null, candidateImage: true as const }; // 能力协商不发放或清理任务。
+    if (!snapshot) return { job: null, candidateImage: true as const, imageCheck: true as const }; // 能力协商不发放或清理任务。
     const { serverId, bindingId } = device;
     const now = new Date();
     const previous = await snapshotFor(tx, serverId);

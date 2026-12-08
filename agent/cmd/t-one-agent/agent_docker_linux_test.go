@@ -227,7 +227,7 @@ func TestDockerScheduledRegistryChecksDoNotBlockSnapshots(t *testing.T) {
 		})}}
 		snapshot := func(includeCandidate bool) client.DockerContainer {
 			t.Helper()
-			got := local.snapshot(t.Context(), includeCandidate)
+			got := local.snapshot(t.Context(), dockerSnapshotOptions{candidateImage: includeCandidate})
 			if got.Availability != "available" || got.Truncated || len(got.Containers) != 2 {
 				t.Fatalf("快照=%+v；预期报告已配置目标和普通观察容器", got)
 			}
@@ -348,14 +348,14 @@ func TestDockerDispatchRevalidatesScheduledDigest(t *testing.T) {
 				return nil, fmt.Errorf("意外的 Docker 参数")
 			}),
 		}
-		helper.snapshot(t.Context(), true)
+		helper.snapshot(t.Context(), dockerSnapshotOptions{true, true})
 		synctest.Wait()
-		got := helper.snapshot(t.Context(), true)
+		got := helper.snapshot(t.Context(), dockerSnapshotOptions{true, true})
 		if len(got.Containers) != 1 || got.Containers[0].Eligibility != "eligible" || got.Containers[0].RemoteDigest == nil || *got.Containers[0].RemoteDigest != initialDigest || calls != 1 {
 			t.Fatalf("本机应先报告一个缓存中的可更新候选：次数=%d，快照=%+v", calls, got)
 		}
 		slowCompose = true
-		pending := helper.snapshot(t.Context(), true)
+		pending := helper.snapshot(t.Context(), dockerSnapshotOptions{true, true})
 		if len(pending.Containers) != 1 || pending.Containers[0].Eligibility != "digestUnavailable" ||
 			pending.Containers[0].ContainerID != containerID || pending.Containers[0].SourceID != imageID {
 			t.Fatalf("Compose 校验超时不得丢失已确认目标或永久拒绝更新：%+v", pending)
@@ -383,23 +383,25 @@ func TestDockerLocalClientKeepsCompleteNegotiatedSnapshot(t *testing.T) {
 	ref := "docker.io/library/" + image
 	digest := "sha256:" + strings.Repeat("b", 64)
 	name := strings.Repeat("n", 96)
+	checkedAt := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	rows := make([]client.DockerContainer, 16)
 	for i := range rows {
 		id := fmt.Sprintf("%064x", i)
 		rows[i] = client.DockerContainer{Target: id, ContainerID: id, Name: name, Project: &name, Service: &name,
 			Image: image, SourceID: digest, Status: "running", Health: "healthy", Eligibility: "eligible",
 			InstalledDigest: &digest, RemoteDigest: &digest, CandidateImage: &ref}
+		rows[i].ImageCheck = &client.DockerImageCheck{Status: "different", CheckedAt: &checkedAt}
 	}
 	var err error
 	body, err = json.Marshal(client.DockerSnapshot{Availability: "available", Containers: rows})
 	if err != nil || len(body) <= 16<<10 || len(body) > limit {
 		t.Fatalf("预期快照大小介于 16 KiB 与 24 KiB 之间，实际 %d 字节，错误=%v", len(body), err)
 	}
-	if got := local.snapshot(t.Context(), true); got.Availability != "available" || len(got.Containers) != 16 {
+	if got := local.snapshot(t.Context(), dockerSnapshotOptions{true, true}); got.Availability != "available" || len(got.Containers) != 16 {
 		t.Fatalf("应接收完整快照，实际状态=%s、条数=%d", got.Availability, len(got.Containers))
 	}
 	body = append(body, strings.Repeat(" ", limit-len(body)+1)...)
-	if got := local.snapshot(t.Context(), true); got.Availability != "unavailable" || len(got.Containers) != 0 {
+	if got := local.snapshot(t.Context(), dockerSnapshotOptions{true, true}); got.Availability != "unavailable" || len(got.Containers) != 0 {
 		t.Fatalf("超过 24 KiB 的快照应拒绝，实际状态=%s、条数=%d", got.Availability, len(got.Containers))
 	}
 }
