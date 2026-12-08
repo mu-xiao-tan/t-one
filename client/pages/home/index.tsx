@@ -9,6 +9,7 @@ import { inventoryKinds, type InventoryKind } from '../../../shared/inventory.js
 import { inventoryResource, inventoryRoutes } from '../inventory/catalog.js';
 import { useInventoryTotals } from '../inventory/totals-context.js';
 import { HomeIntro } from './home-intro.js';
+import { HomeMonitoring } from './monitoring.js';
 import { Renewals } from './renewals.js';
 
 const icons = { providers: Building2, servers: Server, domains: Globe, deployments: Network, dockers: Container };
@@ -40,6 +41,7 @@ export default function HomePage(): ReactElement {
       <nav aria-label={t('inventory.title')} className='grid grid-cols-2 gap-2 empty:hidden sm:grid-cols-3 xl:grid-cols-5'>
         {inventoryKinds.map((kind) => <InventoryShortcut key={kind} kind={kind} />)}
       </nav>
+      <HomeMonitoring />
       <Renewals />
     </PageContainer>
   );

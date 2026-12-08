@@ -1,4 +1,4 @@
-import { targetLabel, type Check, type CheckKind, type CheckTarget, type CheckValues } from './model.js';
+import type { Check, CheckKind, CheckTarget, CheckValues } from './model.js';
 
 export interface CheckDraft {
   label: string; kind: CheckKind; scheme: 'http' | 'https'; host: string; port: string; path: string; name: string;
@@ -12,7 +12,7 @@ const initial: CheckDraft = {
   interval: '60', timeout: '4', enabled: true, serverIds: [],
 };
 
-export function targetFields(target: CheckTarget): Partial<CheckDraft> {
+function targetFields(target: CheckTarget): Partial<CheckDraft> {
   if (target.kind === 'process') return { kind: 'process', name: target.name, match: target.match, legacyAuthority: undefined };
   const { host, port } = target;
   if (target.kind === 'tcp') return { kind: 'tcp', host, port: String(port), legacyAuthority: undefined };
@@ -36,9 +36,4 @@ export function checkValues(draft: CheckDraft): CheckValues {
       : { kind: 'http', host, port, scheme: draft.scheme, path: draft.path, statusMin: Number(draft.statusMin), statusMax: Number(draft.statusMax),
         ...(legacyAuthority && { legacyAuthority }) };
   return { label: draft.label.trim(), target, intervalSeconds: Number(draft.interval), timeoutSeconds: Number(draft.timeout), enabled: draft.enabled, serverIds: draft.serverIds };
-}
-
-export function legacyOptionLabel(label: string, target: CheckTarget) {
-  const destination = targetLabel(target);
-  return label === destination ? label : `${label} · ${destination}`;
 }

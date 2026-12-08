@@ -112,6 +112,16 @@ const enUS = {
     tagline: 'See your servers in one place. Stay ahead of maintenance.',
     hideIntro: 'Hide dashboard introduction',
     showIntro: 'Show dashboard introduction',
+    monitoring: {
+      title: 'Monitoring at a glance',
+      hosts: 'Servers',
+      pickCheck: 'Check',
+      latestValue: 'Latest report',
+      latestCheck: 'Last result received',
+      openCheck: 'Open check details',
+      chartHint: 'Last 24 hours. Lines show averages; gaps mean no measurements.',
+      range: 'Last 24 hours',
+    },
     renewals: {
       title: 'Renewal overview',
       records: 'Renewal queue',

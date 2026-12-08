@@ -1,24 +1,25 @@
 import { useLocale, useTranslation } from '@nocobase/i18n/client';
-import { useId, useMemo, useState } from 'react';
+import { lazy, Suspense, useId, useMemo, useState } from 'react';
 import { Button } from '#components/ui/button';
 import { dayMs, type MonitoringWindow } from '../../../shared/monitoring-window.js';
 import { monitoringMetricKeys, monitoringMetrics, type MonitoringAggregate, type MonitoringBucket, type MonitoringMetric } from './monitoring-model.js';
 import { AgentStamp } from './status.js';
 
+const TrendPlot = lazy(() => import('./trend-plot.js').then(({ TrendPlot }) => ({ default: TrendPlot })));
 const strokes = [
   { color: 'var(--chart-1)', dash: undefined },
   { color: 'var(--chart-2)', dash: '7 4' },
   { color: 'var(--chart-4)', dash: '2 4' },
 ] as const;
 
-const plot = { width: 800, height: 120, pad: 4 };
 const coreMetrics = ['cpu', 'memory'] as const;
 
-export function MonitoringTrend({ historical, windowStart, windowEnd, metric, windows = false, showSystemDisk = true }: MonitoringWindow & {
+export function MonitoringTrend({ historical, windowStart, windowEnd, metric, windows = false, showSystemDisk = true, compact = false }: MonitoringWindow & {
   readonly historical: readonly MonitoringBucket[];
   readonly metric?: MonitoringMetric;
   readonly windows?: boolean;
   readonly showSystemDisk?: boolean;
+  readonly compact?: boolean;
 }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
@@ -27,12 +28,12 @@ export function MonitoringTrend({ historical, windowStart, windowEnd, metric, wi
   const points = useMemo(() => historical.map((bucket) => ({ ...bucket, metrics: monitoringMetricKeys.map((key) => bucket[key]) })), [historical]);
   return <TelemetryLineChart points={points} windowStart={windowStart} windowEnd={windowEnd} maximum={100}
     series={keys.map((key) => ({ index: monitoringMetricKeys.indexOf(key), label: t(windows && key === 'cpu' ? 'agentTelemetry.windowsCpu' : monitoringMetrics[key]) }))}
-    label={t('hostAgents.monitoring.chartTitle')} empty={t('hostAgents.monitoring.historyEmpty')} format={(value) => percent.format(value / 100)} />;
+    label={t('hostAgents.monitoring.chartTitle')} empty={t('hostAgents.monitoring.historyEmpty')} format={(value) => percent.format(value / 100)} compact={compact} />;
 }
 
 type ChartPoint = { readonly at: number; readonly spanSeconds: number; readonly metrics: readonly (MonitoringAggregate | null)[] };
 
-export function TelemetryLineChart({ points, windowStart: start, windowEnd, series: displayed, maximum, label, empty, format, hint, valueOnly }: MonitoringWindow & {
+export function TelemetryLineChart({ points, windowStart: start, windowEnd, series: displayed, maximum, label, empty, format, hint, valueOnly, compact = false }: MonitoringWindow & {
   readonly points: readonly ChartPoint[];
   readonly series: readonly { readonly index: number; readonly label: string }[];
   readonly maximum: number;
@@ -40,6 +41,7 @@ export function TelemetryLineChart({ points, windowStart: start, windowEnd, seri
   readonly empty: string;
   readonly hint?: string;
   readonly valueOnly?: boolean;
+  readonly compact?: boolean;
   readonly format: (value: number) => string;
 }) {
   const { t } = useTranslation();
@@ -50,28 +52,23 @@ export function TelemetryLineChart({ points, windowStart: start, windowEnd, seri
   const { buckets, series } = useMemo(() => {
     const buckets = points.filter((bucket) => displayed.some(({ index }) => bucket.metrics[index] != null));
     const series = displayed.map(({ index, label }) => {
-      let path = '';
+      const data: [number, number | null][] = [];
       let previousEnd: number | undefined;
       for (const bucket of buckets) {
         const metric = bucket.metrics[index];
-        if (!metric) {
-          previousEnd = undefined;
-          continue;
-        }
-        const point = `${timeX(bucket.at, start, windowEnd).toFixed(2)} ${axisY(metric.avg, maximum).toFixed(2)}`;
-        // A zero-length segment with a round cap makes single samples visible without bridging gaps.
-        path += previousEnd === bucket.at ? `L${point}` : `M${point}h0`;
+        // 缺失区间必须断开，不能画成连续采样，也不能补零。
+        if (previousEnd !== undefined && previousEnd < bucket.at) data.push([previousEnd, null]);
+        data.push([bucket.at, metric?.avg ?? null]);
         previousEnd = bucket.at + bucket.spanSeconds * 1_000;
       }
-      return { index, label, path, stroke: strokes[index % strokes.length] };
+      return { index, label, data, stroke: strokes[index % strokes.length] };
     });
     return { buckets, series };
-  }, [points, displayed, maximum, start, windowEnd]);
+  }, [points, displayed]);
   const selection = buckets.findIndex((bucket) => bucket.at === selectedAt);
   const index = selection === -1 ? buckets.length - 1 : selection;
   const bucket = buckets[index];
   if (!bucket) return <p className='text-sm text-muted-foreground'>{empty}</p>;
-  const selectedX = timeX(bucket.at, start, windowEnd);
   const selectedTime = new Date(bucket.at).toISOString();
   const sampleDate = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
   const span = windowEnd - start;
@@ -80,40 +77,26 @@ export function TelemetryLineChart({ points, windowStart: start, windowEnd, seri
     : span >= 30 * dayMs ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' });
 
   return (
-    <figure className='flex min-w-0 flex-col gap-3 rounded-md border p-3'>
+    <figure className={compact ? 'min-w-0 space-y-2' : 'flex min-w-0 flex-col gap-3 rounded-md border p-3'}>
       <figcaption className='flex flex-col gap-1'>
         <span id={titleId} className='text-sm font-medium'>{label}</span>
-        <span id={descriptionId} className='text-sm text-muted-foreground'>{hint ?? t('hostAgents.monitoring.chartHint')}</span>
+        <span id={descriptionId} className='text-sm text-muted-foreground'>{hint ?? t(compact ? 'home.monitoring.chartHint' : 'hostAgents.monitoring.chartHint')}</span>
       </figcaption>
-      <div className='grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1'>
-        <div aria-hidden='true' className='flex flex-col justify-between text-right text-sm tabular-nums text-muted-foreground'>
-          {[maximum, maximum / 2, 0].map((value) => <span key={value}>{format(value)}</span>)}
-        </div>
-        <svg role='img' aria-labelledby={titleId} aria-describedby={descriptionId} viewBox={`0 0 ${plot.width} ${plot.height}`} preserveAspectRatio='none' className='block h-32 w-full'>
-          {[0, maximum / 2, maximum].map((value) => (
-            <line key={value} x1={0} x2={plot.width} y1={axisY(value, maximum)} y2={axisY(value, maximum)} className='stroke-border' vectorEffect='non-scaling-stroke' />
-          ))}
-          <line x1={selectedX} x2={selectedX} y1={0} y2={plot.height} className='stroke-muted-foreground/60' vectorEffect='non-scaling-stroke' />
-          {series.map(({ index, path, stroke }) => (
-            <path key={index} d={path} fill='none' stroke={stroke.color} strokeDasharray={stroke.dash} strokeWidth={2} strokeLinecap='round' vectorEffect='non-scaling-stroke' />
-          ))}
-        </svg>
-        <div className='col-start-2 flex flex-wrap justify-between gap-x-4 text-sm text-muted-foreground'>
-          <time dateTime={new Date(start).toISOString()}>{axisDate.format(start)}</time>
-          <time dateTime={new Date(windowEnd).toISOString()}>{axisDate.format(windowEnd)}</time>
-        </div>
-      </div>
-      {buckets.length > 1 ? (
+      <Suspense fallback={<div role='img' aria-labelledby={titleId} aria-describedby={descriptionId} className={compact ? 'h-36' : 'h-52'} />}>
+        <TrendPlot start={start} end={windowEnd} maximum={maximum} series={series} at={compact ? undefined : bucket.at}
+          compact={compact} format={format} date={axisDate} sampleDate={sampleDate} titleId={titleId} descriptionId={descriptionId} />
+      </Suspense>
+      {!compact && buckets.length > 1 ? (
         <input type='range' className='min-h-8 w-full accent-primary' min={0} max={buckets.length - 1} value={index}
           aria-label={t('hostAgents.monitoring.samplePosition')} aria-valuetext={sampleDate.format(bucket.at)}
           onChange={(event) => setSelectedAt(buckets[event.currentTarget.valueAsNumber]?.at)} />
       ) : null}
-      <div className='flex flex-wrap items-center gap-2'>
+      {!compact && buckets.length > 1 ? <div className='flex flex-wrap items-center gap-2'>
         <Button type='button' variant='outline' disabled={index <= 0} onClick={() => setSelectedAt(buckets[index - 1]?.at)}>{t('hostAgents.monitoring.olderSample')}</Button>
         <Button type='button' variant='outline' disabled={index === buckets.length - 1} onClick={() => setSelectedAt(buckets[index + 1]?.at)}>{t('hostAgents.monitoring.newerSample')}</Button>
-      </div>
-      <div aria-live='polite' className='flex flex-col gap-2 text-sm'>
-        <p className='font-medium'><AgentStamp value={selectedTime} /></p>
+      </div> : null}
+      <div aria-live={compact ? undefined : 'polite'} className='flex flex-col gap-2 text-sm'>
+        <p className='font-medium'>{compact ? `${t('agentTelemetry.latestRetainedSample')}: ` : null}<AgentStamp value={selectedTime} /></p>
         <dl className='grid gap-2 md:grid-cols-3'>
           {series.map(({ index, label, stroke }) => {
             const metric = bucket.metrics[index];
@@ -124,7 +107,7 @@ export function TelemetryLineChart({ points, windowStart: start, windowEnd, seri
                   {label}
                 </dt>
                 <dd className='wrap-anywhere text-muted-foreground tabular-nums'>
-                  {metric ? valueOnly ? format(metric.avg) : t('hostAgents.monitoring.aggregate', {
+                  {metric ? valueOnly || compact ? format(metric.avg) : t('hostAgents.monitoring.aggregate', {
                     avg: format(metric.avg),
                     min: format(metric.min),
                     max: format(metric.max),
@@ -137,12 +120,4 @@ export function TelemetryLineChart({ points, windowStart: start, windowEnd, seri
       </div>
     </figure>
   );
-}
-
-function timeX(at: number, start: number, end: number) {
-  return plot.pad + Math.max(0, Math.min(1, (at - start) / (end - start))) * (plot.width - 2 * plot.pad);
-}
-
-function axisY(value: number, maximum: number) {
-  return plot.height - plot.pad - (value / maximum) * (plot.height - 2 * plot.pad);
 }

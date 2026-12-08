@@ -44,12 +44,6 @@ const agentChecks: LocaleResource<typeof enUS> = {
   enabled: '启用',
   agentsHint: '至少选一台 Agent。每台只执行分派给自己的检测。已选 {{count}} 台，最多 {{maximum}} 台。',
   noTargets: '你的配置范围内没有已绑定的 Agent。',
-  importLegacy: '从旧监测配置复制',
-  legacyHint: '将一个旧目标复制到草稿。旧目标会继续运行，直到在检测详情中验证新检测正常，并明确停用原目标。',
-  legacyEmpty: '此 Agent 的旧监测配置没有可直接复制的目标。',
-  legacyTarget: '旧版检测目标',
-  legacySelect: '选择一个目标',
-  legacyUse: '使用此目标',
   retirement: {
     action: '停用旧目标',
     confirm: '是否停止 {{server}} 上的旧目标 {{target}}？已验证的独立检测保持启用，并继承现有告警设置。',

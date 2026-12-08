@@ -40,7 +40,7 @@ export function CheckTrendAgentSelect({ agents, value, onChange }: {
     items={agents.map(({ id, name }) => ({ value: id, label: name || id }))} />;
 }
 
-function CheckTrendSelect({ label, items, value, onChange }: {
+export function CheckTrendSelect({ label, items, value, onChange }: {
   readonly label: string;
   readonly items: { value: string; label: string }[];
   readonly value: string;
@@ -56,21 +56,21 @@ function CheckTrendSelect({ label, items, value, onChange }: {
   </div>;
 }
 
-export function CheckTrendHistory({ path }: { readonly path?: string }) {
+export function CheckTrendHistory({ path, compact = false }: { readonly path?: string; readonly compact?: boolean }) {
   const { t } = useTranslation();
   const [range, setRange] = useState<MonitoringRange>(1);
   const url = path ? `${path}/trend?${monitoringRangeQuery(range)}` : '';
   const read = useCheckRead<WithData<TrendHistory>>(url, Boolean(path), typeof range === 'number');
   if (!path) return <p className='text-sm text-muted-foreground'>{t('agentChecks.trend.noAgents')}</p>;
   return <div className='@container/check-trend min-w-0 space-y-3'>
-    <MonitoringRangePicker value={range} onChange={setRange} />
-    {read.error || !read.data ? <ReadFeedback error={read.error} retry={read.reload} identity={url} /> : <CheckTrendCharts history={read.data.data} />}
+    {!compact ? <MonitoringRangePicker value={range} onChange={setRange} /> : null}
+    {read.error || !read.data ? <ReadFeedback error={read.error} retry={read.reload} identity={url} /> : <CheckTrendCharts history={read.data.data} compact={compact} />}
   </div>;
 }
 
 const scalar = (value: number, count: number) => ({ avg: value, min: value, max: value, count });
 
-function CheckTrendCharts({ history }: { readonly history: TrendHistory }) {
+function CheckTrendCharts({ history, compact }: { readonly history: TrendHistory; readonly compact: boolean }) {
   const { t } = useTranslation();
   const { locale } = useLocale();
   const { windowStart, windowEnd } = history;
@@ -83,17 +83,19 @@ function CheckTrendCharts({ history }: { readonly history: TrendHistory }) {
   for (const { at, bucketSeconds: spanSeconds, success, failure, unknown, duration: elapsed } of history.points) {
     const count = success + failure + unknown;
     status.push({ at, spanSeconds, metrics: [success, failure, unknown].map((value) => scalar(value * 100 / count, count)) });
-    duration.push({ at, spanSeconds, metrics: [elapsed.avg, elapsed.min, elapsed.max].map((value) => scalar(value, count)) });
-    maximum = Math.max(maximum, elapsed.max);
+    if (!compact) {
+      duration.push({ at, spanSeconds, metrics: [elapsed.avg, elapsed.min, elapsed.max].map((value) => scalar(value, count)) });
+      maximum = Math.max(maximum, elapsed.max);
+    }
   }
   const empty = t('agentChecks.trend.empty');
   const hint = t('agentChecks.trend.hint');
   return <div className='grid min-w-0 gap-3 @4xl/check-trend:grid-cols-2'>
     <TelemetryLineChart points={status} windowStart={windowStart} windowEnd={windowEnd} maximum={100}
       series={['success', 'failure', 'unknown'].map((key, index) => ({ index, label: t(`agentChecks.trend.${key}`) }))}
-      label={t('agentChecks.trend.status')} empty={empty} hint={hint} format={(value) => percent.format(value / 100)} valueOnly />
-    <TelemetryLineChart points={duration} windowStart={windowStart} windowEnd={windowEnd} maximum={maximum}
+      label={t('agentChecks.trend.status')} empty={empty} hint={hint} format={(value) => percent.format(value / 100)} valueOnly compact={compact} />
+    {!compact ? <TelemetryLineChart points={duration} windowStart={windowStart} windowEnd={windowEnd} maximum={maximum}
       series={['average', 'minimum', 'maximum'].map((key, index) => ({ index, label: t(`agentChecks.trend.${key}`) }))}
-      label={t('agentChecks.trend.duration')} empty={empty} hint={hint} format={(value) => milliseconds.format(value)} valueOnly />
+      label={t('agentChecks.trend.duration')} empty={empty} hint={hint} format={(value) => milliseconds.format(value)} valueOnly /> : null}
   </div>;
 }
